@@ -1,58 +1,27 @@
--- ~/.config/caelestia/hosts/fixe.lua
--- Réglages propres au PC fixe (Ryzen 5 7600 + Radeon RX 7800 XT, 3 écrans)
--- Chargé par hypr-user.lua via le lien hypr-local.lua -> hosts/fixe.lua
--- (créé par : ./install.sh fixe)
+-- hosts/fixe.lua — écrans du PC fixe
+-- Positions en pixels : x = 0 à gauche, la largeur d'un écran 1080p vaut 1920
 
-------------------------------------------------------------
--- Écrans
-------------------------------------------------------------
--- 1. Lister les noms des sorties :   hyprctl monitors all
---    (en général DP-1, DP-2, HDMI-A-1… sur une carte AMD)
--- 2. Remplacer les "A-COMPLETER-x" ci-dessous par ces noms.
--- 3. Recharger : hyprctl reload   (puis vérifier : hyprctl configerrors)
---
--- mode     : "highrr" = plus haute fréquence disponible
---            (ou forcer, ex. "2560x1440@240", "1920x1080@240")
--- position : en pixels, "0x0" = coin en haut à gauche ; un écran
---            de 2560 px de large posé à gauche => le suivant commence à 2560x0
--- scale    : 1 = pas de mise à l'échelle
---
--- Tant que ces lignes sont commentées, la règle par défaut de
--- ~/.config/hypr/hyprland.lua s'applique ("preferred", position "auto").
+-- TV 19" (HDMI) — à gauche
+hl.monitor({
+    output   = "HDMI-A-1",
+    mode     = "1920x1080@60",
+    position = "0x0",
+    scale    = 1,
+})
 
--- Écran principal : AOC Agon Pro AG276QZD2 (QD-OLED 2560x1440, 240 Hz)
+-- AOC 27G2G8 (DisplayPort) — écran principal, à droite de la TV, 240 Hz
+hl.monitor({
+    output   = "DP-2",
+    mode     = "1920x1080@239.96",
+    position = "1920x0",
+    scale    = 1,
+})
+
+-- AOC Agon Pro QD-OLED — à activer une fois branché
+-- (vérifie son nom avec `hyprctl monitors`, ex. DP-1, puis ajuste la position)
 -- hl.monitor({
---     output   = "A-COMPLETER-1",   -- ex. "DP-1"
+--     output   = "DP-1",
 --     mode     = "highrr",
---     position = "0x0",
+--     position = "3840x0",
 --     scale    = 1,
 -- })
-
--- Écran secondaire : AOC C27G2ZE (1920x1080, 240 Hz)
--- hl.monitor({
---     output   = "A-COMPLETER-2",   -- ex. "DP-2"
---     mode     = "highrr",
---     position = "2560x0",          -- à droite de l'Agon
---     scale    = 1,
--- })
-
--- TV
--- hl.monitor({
---     output   = "A-COMPLETER-3",   -- ex. "HDMI-A-1"
---     mode     = "highrr",
---     position = "-1920x0",         -- à gauche de l'Agon (adapter à sa résolution)
---     scale    = 1,
--- })
-
-------------------------------------------------------------
--- Boot direct sur le lock Caelestia (optionnel)
-------------------------------------------------------------
--- À n'activer QUE si l'autologin SDDM est configuré sur ce PC
--- (/etc/sddm.conf.d/20-autologin.conf), sinon double connexion.
--- Le script ~/.local/bin/caelestia-boot-lock est installé par install.sh.
---
--- hl.config({ misc = { background_color = "rgb(000000)" } })
--- hl.on("hyprland.start", function()
---     pcall(function() hl.dispatch(hl.dsp.dpms({ action = "off" })) end)
---     hl.exec_cmd("$HOME/.local/bin/caelestia-boot-lock")
--- end)

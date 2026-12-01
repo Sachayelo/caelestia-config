@@ -31,3 +31,14 @@ end
 
 hl.bind("SUPER + twosuperior",         autre_ecran("focus"))
 hl.bind("SUPER + SHIFT + twosuperior", autre_ecran("move"))
+
+------------------------------------------------------------
+-- Boot direct sur le lock screen Caelestia
+-- (SDDM fait l'autologin ; l'écran reste noir jusqu'à ce que le lock soit affiché)
+------------------------------------------------------------
+hl.config({ misc = { background_color = "rgb(000000)" } })  -- pas de flash gris au démarrage
+
+hl.on("hyprland.start", function()
+    pcall(function() hl.dispatch(hl.dsp.dpms({ action = "off" })) end)  -- noir immédiat
+    hl.exec_cmd("$HOME/.local/bin/caelestia-boot-lock")
+end)

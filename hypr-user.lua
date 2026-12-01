@@ -32,11 +32,11 @@ hl.window_rule({ match = { class = ".*" }, suppress_event = "maximize" })
 local touches = { "ampersand", "eacute", "quotedbl", "apostrophe", "parenleft",
                   "minus", "egrave", "underscore", "ccedilla", "agrave" }
  
+local fn = require("utils.functions")
 for i, touche in ipairs(touches) do
-    local ws = tostring(i)
-    hl.bind("SUPER + " .. touche, hl.dsp.focus({ workspace = ws }))
-    hl.bind("SUPER + SHIFT + " .. touche, hl.dsp.window.move({ workspace = ws }))
-    hl.bind("SUPER + CTRL + " .. touche, hl.dsp.window.move({ workspace = ws, follow = false }))
+    hl.bind("SUPER + " .. touche,         fn.wsaction("focus", "", i))
+    hl.bind("SUPER + SHIFT + " .. touche, fn.wsaction("move", "", i))
+    hl.bind("SUPER + CTRL + " .. touche,  fn.wsaction("move_silent", "", i))
 end
  
 -- Workspace suivant / précédent
@@ -95,3 +95,25 @@ end)
 -- Réglages propres à cette machine (lien vers hosts/<machine>.lua, non versionné)
 ------------------------------------------------------------
 pcall(require, "hypr-local")
+
+------------------------------------------------------------
+-- Bureau suivant/précédent sans changer d'écran
+-- (Super+molette, Ctrl+Super+flèches, Super+Page↑/↓)
+------------------------------------------------------------
+local function cycle_ws(delta, action)
+    return function()
+        local ws = hl.get_active_workspace()
+        if not ws or type(ws.id) ~= "number" or ws.id < 1 then return end
+        local base  = math.floor((ws.id - 1) / 10) * 10
+        local cible = base + ((ws.id - 1 - base + delta) % 10) + 1
+        if action == "move" then
+            hl.dispatch(hl.dsp.window.move({ workspace = cible }))
+        else
+            hl.dispatch(hl.dsp.focus({ workspace = cible }))
+        end
+    end
+end
+for _, k in ipairs({ "SUPER + mouse_down", "CTRL + SUPER + Right", "SUPER + Page_Down" }) do hl.bind(k, cycle_ws(1)) end
+for _, k in ipairs({ "SUPER + mouse_up", "CTRL + SUPER + Left", "SUPER + Page_Up" }) do hl.bind(k, cycle_ws(-1)) end
+for _, k in ipairs({ "SUPER + ALT + mouse_down", "SUPER + ALT + Page_Down", "CTRL + SUPER + SHIFT + Right" }) do hl.bind(k, cycle_ws(1, "move")) end
+for _, k in ipairs({ "SUPER + ALT + mouse_up", "SUPER + ALT + Page_Up", "CTRL + SUPER + SHIFT + Left" }) do hl.bind(k, cycle_ws(-1, "move")) end

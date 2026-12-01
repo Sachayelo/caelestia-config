@@ -2,6 +2,8 @@
 -- Raccourcis Caelestia remappés sur tes anciennes habitudes JaKooLit
 
 return {
+    -- Bureau suivant/précédent : gérés dans hypr-user.lua (restent sur l'écran actuel)
+    kbNextWs = "", kbPrevWs = "", kbMoveWinToWsNext = "", kbMoveWinToWsPrev = "",
     -- Touchpad
     touchpadScrollFactor  = 0.8,   -- vitesse du scroll (défaut Caelestia : 0.3)
     workspaceSwipeFingers = 3,     -- swipe 3 doigts gauche/droite = changer de bureau

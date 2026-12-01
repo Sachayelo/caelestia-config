@@ -1,0 +1,20 @@
+#!/bin/sh
+# Boot : écran éteint -> lock Caelestia -> écran rallumé (on ne voit jamais le bureau)
+hyprctl dispatch 'hl.dsp.dpms({ action = "off" })' >/dev/null
+
+# Attendre que le shell Caelestia réponde (max ~15 s)
+for i in $(seq 1 150); do
+    caelestia shell lock isLocked >/dev/null 2>&1 && break
+    sleep 0.1
+done
+caelestia shell lock lock
+
+# Attendre que le lock soit vraiment actif (max ~3 s), puis laisser le temps du rendu
+for i in $(seq 1 30); do
+    [ "$(caelestia shell lock isLocked 2>/dev/null)" = "true" ] && break
+    sleep 0.1
+done
+sleep 0.3
+
+# Quoi qu'il arrive, on rallume l'écran
+hyprctl dispatch 'hl.dsp.dpms({ action = "on" })' >/dev/null

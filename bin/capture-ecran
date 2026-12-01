@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Capture d'écran -> presse-papier (Ctrl+V) + copie dans ~/Images/Screenshots
+# Usage : capture-ecran        (écran entier)
+#         capture-ecran zone   (zone à sélectionner)
+
+set -euo pipefail
+
+dossier="$HOME/Images/Screenshots"
+mkdir -p "$dossier"
+fichier="$dossier/$(date +%Y-%m-%d_%H-%M-%S).png"
+
+if [[ "${1:-}" == "zone" ]]; then
+    zone="$(slurp)" || exit 0      # Échap = annuler
+    grim -g "$zone" "$fichier"
+else
+    grim "$fichier"
+fi
+
+wl-copy --type image/png < "$fichier"
+notify-send -i "$fichier" "Capture copiée" "Ctrl+V pour coller" || true

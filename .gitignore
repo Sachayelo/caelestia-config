@@ -1,0 +1,14 @@
+# Lien propre à chaque machine (créé par install.sh)
+hypr-local.lua
+
+# Sauvegardes
+*.bak
+*.bak-*
+*.bak.*
+
+# Vidéos (trop lourdes pour GitHub)
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.avi

@@ -1,0 +1,18 @@
+{
+    "appearance": {
+        "transparency": {
+            "enabled": true
+        }
+    },
+    "dashboard": {
+        "showClockSeconds": false,
+        "showWeather": true
+    },
+    "services": {
+        "weatherLocation": "Aix-en-Provence",
+        "weatherUnits": "Auto"
+    },
+    "lock": {
+        "useWallpaper": true
+    }
+}

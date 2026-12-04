@@ -92,6 +92,14 @@ hl.on("hyprland.start", function()
 end)
 
 ------------------------------------------------------------
+-- Lunar Client (MC) : plein écran géré par Hyprland, pas par le jeu.
+-- Le plein écran interne de MC 1.8.9 (LWJGL2/X11) capture la souris
+-- et bloque les clics dans Steam et les autres applis XWayland.
+-- => laisser "fullscreen:false" dans MC et ne pas utiliser F11 en jeu.
+------------------------------------------------------------
+hl.window_rule({ match = { class = "^Lunar Client.*" }, fullscreen = true })
+
+------------------------------------------------------------
 -- Réglages propres à cette machine (lien vers hosts/<machine>.lua, non versionné)
 ------------------------------------------------------------
 pcall(require, "hypr-local")

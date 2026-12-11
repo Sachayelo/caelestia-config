@@ -58,3 +58,16 @@ cd ~/.config/caelestia/look
 for o in n f m v; do caelestia scheme get -$o; done   # puis reporter dans theme.conf
 cp ~/.local/state/caelestia/wallpaper/path.txt wallpaper-path.txt
 ```
+
+## Modifs du shell (`shell-patches/`)
+
+Mes modifs du shell Caelestia (photo de profil ronde, bouton de volume par app dans l'OSD…)
+sont stockées sous forme de patches. `bin/caelestia-shell-patch` recopie le shell du paquet
+(`/etc/xdg/quickshell/caelestia`) dans `~/.config/quickshell/caelestia` et applique les patches.
+Un hook pacman (`pacman/caelestia-shell-patches.hook`, installé par `install.sh`) le relance
+automatiquement après chaque mise à jour de `caelestia-shell`. Si un patch ne passe plus, la
+copie actuelle est conservée et pacman affiche l'erreur.
+
+Ajouter une modif : modifier le fichier dans `~/.config/quickshell/caelestia`, puis
+`diff -u /etc/xdg/quickshell/caelestia/<fichier> ~/.config/quickshell/caelestia/<fichier>`
+(en-têtes `a/<fichier>` / `b/<fichier>`) dans un nouveau `shell-patches/NN-nom.patch`.

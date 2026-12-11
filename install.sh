@@ -62,6 +62,28 @@ lier "$REPO/kitty/kitty.conf"         "$HOME/.config/kitty/kitty.conf"
 lier "$REPO/bin/capture-ecran"        "$HOME/.local/bin/capture-ecran"
 lier "$REPO/bin/caelestia-boot-lock"  "$HOME/.local/bin/caelestia-boot-lock"
 
+lier "$REPO/bin/caelestia-shell-patch" "$HOME/.local/bin/caelestia-shell-patch"
+lier "$REPO/bin/localsend-widget"      "$HOME/.local/bin/localsend-widget"
+
+# --- 2b. Patches du shell (shell-patches/) -------------------------------
+# Le hook pacman réapplique les patches à chaque mise à jour de caelestia-shell.
+info "Patches du shell Caelestia"
+HOOK=/etc/pacman.d/hooks/caelestia-shell-patches.hook
+HOOK_CONTENU="$(sed -e "s|UTILISATEUR|$USER|g" -e "s|DOSSIER_PERSO|$HOME|g" "$REPO/pacman/caelestia-shell-patches.hook")"
+if [[ -f "$HOOK" && "$(cat "$HOOK")" == "$HOOK_CONTENU" ]]; then
+    ok "$HOOK (déjà en place)"
+elif confirmer "Installer le hook pacman $HOOK (demande sudo) ?"; then
+    sudo install -Dm644 /dev/stdin "$HOOK" <<< "$HOOK_CONTENU"
+    ok "$HOOK installé"
+else
+    saute "hook pacman non installé"
+fi
+if "$REPO/bin/caelestia-shell-patch"; then
+    ok "shell reconstruit avec les patches"
+else
+    saute "patches non appliqués (voir ci-dessus)"
+fi
+
 # --- 3. Fonds d'écran ----------------------------------------------------
 IMAGES="$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Images")"
 WALLS="$IMAGES/Wallpapers"

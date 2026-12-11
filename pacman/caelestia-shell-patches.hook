@@ -1,0 +1,12 @@
+# Réapplique mes patches sur le shell Caelestia après chaque mise à jour.
+# Installé dans /etc/pacman.d/hooks/ par install.sh (UTILISATEUR et DOSSIER_PERSO remplacés).
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = caelestia-shell
+
+[Action]
+Description = Réapplication des patches perso du shell Caelestia...
+When = PostTransaction
+Exec = /usr/bin/runuser -u UTILISATEUR -- /usr/bin/env HOME=DOSSIER_PERSO DOSSIER_PERSO/.config/caelestia/bin/caelestia-shell-patch

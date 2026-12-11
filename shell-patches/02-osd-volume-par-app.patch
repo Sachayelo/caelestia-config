@@ -1,0 +1,146 @@
+--- a/modules/osd/Content.qml	2026-12-04 12:32:47.459469758 +0100
++++ b/modules/osd/Content.qml	2026-12-04 12:32:47.460196213 +0100
+@@ -2,6 +2,9 @@
+ 
+ import QtQuick
+ import QtQuick.Layouts
++import Quickshell
++import Quickshell.Widgets
++import Quickshell.Services.Pipewire
+ import Caelestia
+ import Caelestia.Config
+ import qs.components
+@@ -21,6 +24,9 @@
+     required property bool sourceMuted
+     required property real brightness
+ 
++    // Per-app volume panel (toggled by the button above the volume slider)
++    property bool showApps: false
++
+     implicitWidth: layout.implicitWidth + Tokens.padding.large + layout.anchors.horizontalCenterOffset * 2
+     implicitHeight: layout.implicitHeight + Tokens.padding.large * 2
+ 
+@@ -31,25 +37,100 @@
+         anchors.horizontalCenterOffset: CUtils.clamp(Tokens.padding.large - Config.border.thickness, 0, Tokens.padding.large) / 2
+         spacing: Tokens.spacing.medium
+ 
+-        // Speaker volume
+-        CustomMouseArea {
+-            function onWheel(event: WheelEvent) {
+-                if (event.angleDelta.y > 0)
+-                    Audio.incrementVolume();
+-                else if (event.angleDelta.y < 0)
+-                    Audio.decrementVolume();
++        RowLayout {
++            Layout.alignment: Qt.AlignRight
++            spacing: Tokens.spacing.medium
++
++            // Per-app volumes
++            Repeater {
++                model: root.showApps ? Audio.streams : []
++
++                ColumnLayout {
++                    id: app
++
++                    required property PwNode modelData
++
++                    spacing: Tokens.spacing.medium
++
++                    Item {
++                        Layout.alignment: Qt.AlignHCenter
++                        implicitWidth: appsBtn.implicitWidth
++                        implicitHeight: appsBtn.implicitHeight
++
++                        IconImage {
++                            anchors.centerIn: parent
++                            asynchronous: true
++                            implicitSize: Math.round(parent.implicitHeight * 0.8)
++                            source: Icons.getAppIcon(app.modelData?.properties["application.process.binary"] || Audio.getStreamName(app.modelData), "audio-x-generic")
++                        }
++                    }
++
++                    CustomMouseArea {
++                        function onWheel(event: WheelEvent) {
++                            const step = GlobalConfig.services.audioIncrement ?? 0.05;
++                            const cur = Audio.getStreamVolume(app.modelData);
++                            if (event.angleDelta.y > 0)
++                                Audio.setStreamVolume(app.modelData, cur + step);
++                            else if (event.angleDelta.y < 0)
++                                Audio.setStreamVolume(app.modelData, cur - step);
++                        }
++
++                        implicitWidth: Tokens.sizes.osd.sliderWidth
++                        implicitHeight: Tokens.sizes.osd.sliderHeight
++
++                        FilledSlider {
++                            anchors.fill: parent
++
++                            icon: Icons.getVolumeIcon(value, Audio.getStreamMuted(app.modelData))
++                            value: Audio.getStreamVolume(app.modelData)
++                            to: GlobalConfig.services.maxVolume
++                            onMoved: Audio.setStreamVolume(app.modelData, value)
++                        }
++                    }
++                }
+             }
+ 
+-            implicitWidth: Tokens.sizes.osd.sliderWidth
+-            implicitHeight: Tokens.sizes.osd.sliderHeight
++            ColumnLayout {
++                spacing: Tokens.spacing.medium
+ 
+-            FilledSlider {
+-                anchors.fill: parent
++                // Toggle per-app volumes
++                IconButton {
++                    id: appsBtn
++
++                    Layout.alignment: Qt.AlignHCenter
++                    implicitWidth: Tokens.sizes.osd.sliderWidth
++                    implicitHeight: Tokens.sizes.osd.sliderWidth
++                    padding: 0
++                    font: Tokens.font.icon.small
++                    type: IconButton.Tonal
++                    isToggle: true
++                    isRound: true
++                    checked: root.showApps
++                    icon: "tune"
++                    onClicked: root.showApps = !root.showApps
++                }
+ 
+-                icon: Icons.getVolumeIcon(value, root.muted)
+-                value: root.volume
+-                to: GlobalConfig.services.maxVolume
+-                onMoved: Audio.setVolume(value)
++                // Speaker volume
++                CustomMouseArea {
++                    function onWheel(event: WheelEvent) {
++                        if (event.angleDelta.y > 0)
++                            Audio.incrementVolume();
++                        else if (event.angleDelta.y < 0)
++                            Audio.decrementVolume();
++                    }
++
++                    implicitWidth: Tokens.sizes.osd.sliderWidth
++                    implicitHeight: Tokens.sizes.osd.sliderHeight
++
++                    FilledSlider {
++                        anchors.fill: parent
++
++                        icon: Icons.getVolumeIcon(value, root.muted)
++                        value: root.volume
++                        to: GlobalConfig.services.maxVolume
++                        onMoved: Audio.setVolume(value)
++                    }
++                }
+             }
+         }
+ 
+@@ -111,6 +192,7 @@
+     component WrappedLoader: Loader {
+         required property bool shouldBeActive
+ 
++        Layout.alignment: Qt.AlignRight
+         asynchronous: true
+         Layout.preferredHeight: shouldBeActive ? Tokens.sizes.osd.sliderHeight : 0
+         opacity: shouldBeActive ? 1 : 0

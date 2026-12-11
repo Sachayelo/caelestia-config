@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Reconstruit ~/.config/quickshell/caelestia à partir du paquet caelestia-shell
+# (/etc/xdg/quickshell/caelestia) et y applique les patches de
+# ~/.config/caelestia/shell-patches/*.patch, dans l'ordre.
+#
+# Lancé automatiquement par le hook pacman après chaque mise à jour de
+# caelestia-shell (voir pacman/caelestia-shell-patches.hook).
+# Peut aussi être lancé à la main : caelestia-shell-patch [--restart]
+#
+# Si un patch ne s'applique plus (le fichier a trop changé en amont), la copie
+# actuelle est conservée telle quelle et le script le signale.
+
+set -euo pipefail
+
+SRC=/etc/xdg/quickshell/caelestia
+DEST="$HOME/.config/quickshell/caelestia"
+PATCHES="$HOME/.config/caelestia/shell-patches"
+
+info()   { printf '\e[1;34m::\e[0m [caelestia-shell-patch] %s\n' "$*"; }
+erreur() { printf '\e[1;31m::\e[0m [caelestia-shell-patch] %s\n' "$*" >&2; }
+
+[[ -d "$SRC" ]] || { erreur "$SRC introuvable (caelestia-shell installé ?)"; exit 1; }
+
+TMP="$(mktemp -d "$HOME/.config/quickshell/.caelestia-new.XXXXXX")"
+trap 'rm -rf -- "$TMP"' EXIT
+
+cp -a -- "$SRC/." "$TMP/"
+
+shopt -s nullglob
+for p in "$PATCHES"/*.patch; do
+    if ! patch -d "$TMP" -p1 --forward --no-backup-if-mismatch -s < "$p"; then
+        erreur "le patch $(basename "$p") ne s'applique plus sur la nouvelle version."
+        erreur "Copie actuelle conservée ($DEST). Il faut mettre le patch à jour."
+        exit 1
+    fi
+    info "appliqué : $(basename "$p")"
+done
+find "$TMP" -name '*.orig' -delete
+
+# Remplace la copie (l'ancienne est gardée en .old jusqu'au prochain passage)
+rm -rf -- "$DEST.old"
+[[ -e "$DEST" ]] && mv -- "$DEST" "$DEST.old"
+mv -- "$TMP" "$DEST"
+trap - EXIT
+pacman -Q caelestia-shell 2>/dev/null > "$DEST/.patched-version" || true
+info "shell reconstruit ($(cat "$DEST/.patched-version" 2>/dev/null || echo '?'))."
+
+if [[ "${1:-}" == "--restart" ]]; then
+    caelestia shell -k >/dev/null 2>&1 || true
+    sleep 1
+    setsid caelestia shell -d >/dev/null 2>&1 < /dev/null &
+    info "shell redémarré."
+else
+    info "redémarre le shell pour en profiter (Ctrl+Super+Alt+R)."
+fi

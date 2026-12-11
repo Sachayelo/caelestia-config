@@ -481,40 +481,70 @@ def make_server():
 
 
 # ---------------------------------------------------------------- envoi
-_send_lock = threading.Lock()
+class Job:
+    """Un envoi. Une fois annulé, il ne publie plus rien : l'onglet affiche
+    « annulé » tout de suite, même si le réseau met du temps à lâcher."""
 
-
-class SendState:
-    """Envoi en cours, pour pouvoir l'annuler depuis l'onglet."""
     def __init__(self):
         self.cancelled = threading.Event()
         self.conn = None
         self.target = None   # (ip, port, https, sessionId)
 
+    def emit(self, **kw):
+        if not self.cancelled.is_set():
+            emit("send", **kw)
 
-SEND = SendState()
+    def open(self, ip, port, https, timeout):
+        """Connexion avec un délai court (appareil injoignable = échec rapide),
+        puis un délai long pour attendre la réponse."""
+        c = conn(ip, port, https, 6)
+        self.conn = c
+        if self.cancelled.is_set():
+            raise ConnectionAbortedError("annulé")
+        c.connect()
+        c.sock.settimeout(timeout)
+        if self.cancelled.is_set():
+            raise ConnectionAbortedError("annulé")
+        return c
 
 
-def track(c):
-    SEND.conn = c
-    if SEND.cancelled.is_set():
-        raise ConnectionAbortedError("annulé")
-    return c
+SEND = {"job": None}
+_send_lock = threading.Lock()
+
+
+def send(ip, port, files):
+    job = Job()
+    with _send_lock:
+        cur = SEND["job"]
+        if cur is not None and not cur.cancelled.is_set():
+            return emit("send", status="error", message="Un envoi est déjà en cours")
+        SEND["job"] = job
+    try:
+        _send(job, ip, port, files)
+    finally:
+        with _send_lock:
+            if SEND["job"] is job:
+                SEND["job"] = None
 
 
 def cancel_send():
-    if not _send_lock.locked():
+    with _send_lock:
+        job = SEND["job"]
+        SEND["job"] = None
+    if job is None or job.cancelled.is_set():
         return
-    SEND.cancelled.set()
-    c = SEND.conn
-    if c is not None and c.sock is not None:
+    job.cancelled.set()
+    emit("send", status="cancelled", progress=0, message="Envoi annulé")
+    c = job.conn
+    sock = getattr(c, "sock", None)
+    if sock is not None:
         try:
-            c.sock.shutdown(socket.SHUT_RDWR)
+            sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
-    if SEND.target and SEND.target[3]:
-        ip, port, https, sid = SEND.target
-        try:  # prévient le téléphone pour qu'il ferme son écran de réception
+    if job.target and job.target[3]:
+        ip, port, https, sid = job.target
+        try:  # prévient l'appareil pour qu'il ferme son écran de réception
             cc = conn(ip, port, https, 3)
             cc.request("POST", f"{API}/cancel?" + urlencode({"sessionId": sid}))
             cc.getresponse().read()
@@ -522,25 +552,7 @@ def cancel_send():
             pass
 
 
-def send(ip, port, files):
-    if not _send_lock.acquire(blocking=False):
-        return emit("send", status="error", message="Un envoi est déjà en cours")
-    SEND.cancelled.clear()
-    SEND.conn = None
-    SEND.target = None
-    try:
-        _send(ip, port, files)
-    finally:
-        SEND.conn = None
-        SEND.target = None
-        _send_lock.release()
-
-
-def cancelled():
-    return emit("send", status="cancelled", progress=0, message="Envoi annulé")
-
-
-def _send(ip, port, files):
+def _send(job, ip, port, files):
     with _dev_lock:
         dev = next((d for d in DEVICES.values() if d["ip"] == ip), None)
     https = dev["https"] if dev else True
@@ -553,33 +565,33 @@ def _send(ip, port, files):
             m["preview"] = f["text"]
         meta[f["id"]] = m
 
-    emit("send", status="waiting", progress=0, message=f"En attente de {alias}…")
+    job.emit(status="waiting", progress=0, message=f"En attente de {alias}…")
+    job.target = (ip, port, https, None)
     try:
-        SEND.target = (ip, port, https, None)
-        c = track(conn(ip, port, https, 120))
+        c = job.open(ip, port, https, 120)
         c.request("POST", f"{API}/prepare-upload", json.dumps({"info": ME, "files": meta}).encode(),
                   {"Content-Type": "application/json"})
         r = c.getresponse()
         data = r.read()
     except (OSError, http.client.HTTPException) as e:
-        if SEND.cancelled.is_set():
-            return cancelled()
-        return emit("send", status="error", message=f"{alias} injoignable ({e.__class__.__name__})")
-    if SEND.cancelled.is_set():
-        return cancelled()
+        if isinstance(e, TimeoutError) or "timed out" in str(e):
+            return job.emit(status="error", message=f"{alias} ne répond pas (pare-feu ?)")
+        return job.emit(status="error", message=f"{alias} injoignable ({e.__class__.__name__})")
+    if job.cancelled.is_set():
+        return
 
     if r.status == 204:
-        return emit("send", status="done", progress=1, message="Envoyé")
+        return job.emit(status="done", progress=1, message="Envoyé")
     if r.status in (401, 403):
-        return emit("send", status="error", message=f"Refusé par {alias}")
+        return job.emit(status="error", message=f"Refusé par {alias}")
     if r.status == 409:
-        return emit("send", status="error", message=f"{alias} est occupé")
+        return job.emit(status="error", message=f"{alias} est occupé")
     if r.status != 200:
-        return emit("send", status="error", message=f"Erreur {r.status}")
+        return job.emit(status="error", message=f"Erreur {r.status}")
 
     sess = json.loads(data)
     session, tokens = sess["sessionId"], sess.get("files", {})
-    SEND.target = (ip, port, https, session)
+    job.target = (ip, port, https, session)
     total = sum(f["size"] for f in files if f["id"] in tokens) or 1
     sent = 0
     for f in files:
@@ -588,7 +600,7 @@ def _send(ip, port, files):
             continue
         q = urlencode({"sessionId": session, "fileId": f["id"], "token": token})
         try:
-            c = track(conn(ip, port, https, 60))
+            c = job.open(ip, port, https, 60)
             c.putrequest("POST", f"{API}/upload?{q}")
             c.putheader("Content-Type", "application/octet-stream")
             c.putheader("Content-Length", str(f["size"]))
@@ -600,25 +612,23 @@ def _send(ip, port, files):
                 last = 0.0
                 with open(f["path"], "rb") as fh:
                     while chunk := fh.read(256 * 1024):
-                        if SEND.cancelled.is_set():
-                            raise ConnectionAbortedError("annulé")
+                        if job.cancelled.is_set():
+                            return
                         c.send(chunk)
                         sent += len(chunk)
                         now = time.monotonic()
                         if now - last > 0.15:
                             last = now
-                            emit("send", status="sending", progress=sent / total,
-                                 message=f"Envoi de {f['fileName']}…")
+                            job.emit(status="sending", progress=sent / total,
+                                     message=f"Envoi de {f['fileName']}…")
             r = c.getresponse()
             r.read()
             if r.status != 200:
-                return emit("send", status="error", message=f"Échec sur {f['fileName']} ({r.status})")
+                return job.emit(status="error", message=f"Échec sur {f['fileName']} ({r.status})")
         except (OSError, http.client.HTTPException) as e:
-            if SEND.cancelled.is_set():
-                return cancelled()
-            return emit("send", status="error", message=f"Envoi interrompu ({e.__class__.__name__})")
+            return job.emit(status="error", message=f"Envoi interrompu ({e.__class__.__name__})")
     n = len(files)
-    emit("send", status="done", progress=1, message="Envoyé" if n == 1 else f"{n} fichiers envoyés")
+    job.emit(status="done", progress=1, message="Envoyé" if n == 1 else f"{n} fichiers envoyés")
 
 
 def send_paths(ip, port, paths):

@@ -1,0 +1,19 @@
+--- a/modules/notifications/Notification.qml
++++ b/modules/notifications/Notification.qml
+@@ -81,6 +81,16 @@
+             }
+         }
+         onClicked: event => {
++            // Discord : ouvre le message et affiche l'espace "communication"
++            if (event.button === Qt.LeftButton && /discord|vesktop|equibop/i.test(root.modelData.appName)) {
++                const acts = root.modelData.actions;
++                (acts.find(a => a.identifier === "default") ?? acts[0])?.invoke();
++                if (Hypr.activeToplevel?.workspace?.name !== "special:communication")
++                    Hypr.dispatch(Hypr.usingLua ? `hl.dsp.focus({ workspace = "special:communication" })` : "togglespecialworkspace communication");
++                root.modelData.popup = false;
++                return;
++            }
++
+             if (!GlobalConfig.notifs.actionOnClick || event.button !== Qt.LeftButton)
+                 return;
+ 

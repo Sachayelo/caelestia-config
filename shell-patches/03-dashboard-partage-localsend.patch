@@ -1,0 +1,947 @@
+--- a/modules/dashboard/Content.qml
++++ b/modules/dashboard/Content.qml
+@@ -41,6 +41,12 @@
+                 iconName: "cloud",
+                 text: Tr.tr("Weather"),
+                 enabled: Config.dashboard.showWeather
++            },
++            {
++                component: localSendComponent,
++                iconName: "share",
++                text: "Partage",
++                enabled: true
+             }
+         ];
+         return allTabs.filter(tab => tab.enabled);
+@@ -182,6 +188,12 @@
+                 WeatherTab {}
+             }
+ 
++            Component {
++                id: localSendComponent
++
++                LocalSendTab {}
++            }
++
+             Behavior on contentX {
+                 Anim {}
+             }
+--- a/modules/dashboard/LocalSendTab.qml
++++ b/modules/dashboard/LocalSendTab.qml
+@@ -0,0 +1,596 @@
++pragma ComponentBehavior: Bound
++
++import QtQuick
++import QtQuick.Layouts
++import Quickshell
++import Caelestia.Config
++import qs.components
++import qs.components.controls
++import qs.services
++
++// Onglet « Partage » : LocalSend (envoi et réception) avec le téléphone
++Item {
++    id: root
++
++    implicitWidth: 460
++    implicitHeight: layout.implicitHeight + Tokens.padding.large * 2
++
++    Component.onCompleted: LocalSend.loadRecent()
++
++    function fmtSize(b: real): string {
++        if (b < 1024)
++            return b + " o";
++        if (b < 1048576)
++            return (b / 1024).toFixed(0) + " Ko";
++        if (b < 1073741824)
++            return (b / 1048576).toFixed(1) + " Mo";
++        return (b / 1073741824).toFixed(2) + " Go";
++    }
++
++    ColumnLayout {
++        id: layout
++
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.top: parent.top
++        anchors.margins: Tokens.padding.large
++        spacing: Tokens.spacing.medium
++
++        // ---------------------------------------------------------- en-tête
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.small
++
++            MaterialIcon {
++                text: "share"
++                color: Colours.palette.m3primary
++                fontStyle: Tokens.font.icon.builders.large.build()
++            }
++
++            ColumnLayout {
++                Layout.fillWidth: true
++                spacing: 0
++
++                StyledText {
++                    text: "LocalSend"
++                    font: Tokens.font.title.medium
++                }
++
++                StyledText {
++                    Layout.fillWidth: true
++                    text: LocalSend.fatal || (LocalSend.ready ? "Visible en tant que « YeloStia »" : "Démarrage…")
++                    color: LocalSend.fatal ? Colours.palette.m3error : Colours.palette.m3onSurfaceVariant
++                    font: Tokens.font.body.small
++                    elide: Text.ElideRight
++                }
++            }
++
++            Item {
++                implicitWidth: refreshIcon.implicitHeight + Tokens.padding.small * 2
++                implicitHeight: implicitWidth
++
++                StateLayer {
++                    radius: Tokens.rounding.full
++                    disabled: LocalSend.scanning || !LocalSend.ready
++                    onClicked: LocalSend.refresh()
++                }
++
++                CircularIndicator {
++                    anchors.fill: parent
++                    running: LocalSend.scanning
++                }
++
++                MaterialIcon {
++                    id: refreshIcon
++
++                    anchors.centerIn: parent
++                    text: "refresh"
++                    opacity: LocalSend.scanning ? 0 : 1
++                }
++            }
++        }
++
++        // ---------------------------------------------------------- demande entrante
++        StyledRect {
++            Layout.fillWidth: true
++            visible: LocalSend.incoming !== null
++            implicitHeight: incomingCol.implicitHeight + Tokens.padding.large * 2
++            radius: Tokens.rounding.large
++            color: Colours.palette.m3primaryContainer
++
++            ColumnLayout {
++                id: incomingCol
++
++                anchors.fill: parent
++                anchors.margins: Tokens.padding.large
++                spacing: Tokens.spacing.small
++
++                RowLayout {
++                    spacing: Tokens.spacing.small
++
++                    MaterialIcon {
++                        text: "download"
++                        color: Colours.palette.m3onPrimaryContainer
++                    }
++
++                    StyledText {
++                        Layout.fillWidth: true
++                        text: (LocalSend.incoming?.sender ?? "") + " veut t'envoyer " + (LocalSend.incoming?.files.length === 1 ? "un fichier" : (LocalSend.incoming?.files.length ?? 0) + " fichiers")
++                        color: Colours.palette.m3onPrimaryContainer
++                        font: Tokens.font.title.small
++                        wrapMode: Text.WordWrap
++                    }
++                }
++
++                Repeater {
++                    model: ScriptModel {
++                        values: (LocalSend.incoming?.files ?? []).slice(0, 4)
++                    }
++
++                    StyledText {
++                        required property var modelData
++
++                        Layout.fillWidth: true
++                        text: "• " + modelData.name + "  (" + root.fmtSize(modelData.size) + ")"
++                        color: Colours.palette.m3onPrimaryContainer
++                        font: Tokens.font.body.small
++                        elide: Text.ElideMiddle
++                    }
++                }
++
++                StyledText {
++                    visible: (LocalSend.incoming?.files.length ?? 0) > 4
++                    text: "… et " + ((LocalSend.incoming?.files.length ?? 0) - 4) + " autres"
++                    color: Colours.palette.m3onPrimaryContainer
++                    font: Tokens.font.body.small
++                }
++
++                RowLayout {
++                    Layout.topMargin: Tokens.spacing.small
++                    spacing: Tokens.spacing.small
++
++                    IconTextButton {
++                        Layout.fillWidth: true
++                        icon: "close"
++                        text: "Refuser"
++                        verticalPadding: Tokens.padding.extraSmall
++                        inactiveColour: Colours.palette.m3surfaceContainer
++                        inactiveOnColour: Colours.palette.m3onSurface
++                        onClicked: LocalSend.reject()
++                    }
++
++                    IconTextButton {
++                        Layout.fillWidth: true
++                        icon: "check"
++                        text: "Accepter"
++                        verticalPadding: Tokens.padding.extraSmall
++                        inactiveColour: Colours.palette.m3primary
++                        inactiveOnColour: Colours.palette.m3onPrimary
++                        onClicked: LocalSend.accept()
++                    }
++                }
++
++                IconTextButton {
++                    Layout.fillWidth: true
++                    visible: !!LocalSend.incoming?.fingerprint
++                    icon: "verified_user"
++                    text: "Toujours accepter de cet appareil"
++                    type: ButtonBase.Text
++                    verticalPadding: Tokens.padding.extraSmall
++                    inactiveOnColour: Colours.palette.m3onPrimaryContainer
++                    onClicked: LocalSend.acceptAndTrust()
++                }
++            }
++        }
++
++        // ---------------------------------------------------------- réception en cours
++        Progress {
++            visible: LocalSend.recvStatus !== ""
++            status: LocalSend.recvStatus
++            text: LocalSend.recvMessage
++            value: LocalSend.recvProgress
++            icon: LocalSend.recvStatus === "done" ? "download_done" : LocalSend.recvStatus === "error" ? "error" : "download"
++        }
++
++        // ---------------------------------------------------------- appareils
++        StyledText {
++            visible: LocalSend.devices.length === 0
++            Layout.fillWidth: true
++            wrapMode: Text.WordWrap
++            text: LocalSend.scanning ? "Recherche des appareils…" : "Aucun appareil trouvé.\nOuvre LocalSend sur ton téléphone (il apparaît tout seul)."
++            color: Colours.palette.m3onSurfaceVariant
++            font: Tokens.font.body.small
++        }
++
++        Repeater {
++            model: ScriptModel {
++                values: LocalSend.devices
++                objectProp: "fingerprint"
++            }
++
++            StyledRect {
++                id: dev
++
++                required property var modelData
++                readonly property bool isSelected: LocalSend.selected?.fingerprint === modelData.fingerprint
++
++                Layout.fillWidth: true
++                implicitHeight: devRow.implicitHeight + Tokens.padding.medium * 2
++                radius: Tokens.rounding.large
++                color: isSelected ? Colours.palette.m3secondaryContainer : Colours.tPalette.m3surfaceContainer
++
++                StateLayer {
++                    radius: dev.radius
++                    onClicked: LocalSend.select(dev.modelData)
++                }
++
++                RowLayout {
++                    id: devRow
++
++                    anchors.fill: parent
++                    anchors.margins: Tokens.padding.medium
++                    spacing: Tokens.spacing.medium
++
++                    MaterialIcon {
++                        text: dev.modelData.deviceType === "desktop" ? "computer" : dev.modelData.deviceType === "web" ? "language" : "smartphone"
++                        color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                    }
++
++                    ColumnLayout {
++                        Layout.fillWidth: true
++                        spacing: 0
++
++                        StyledText {
++                            Layout.fillWidth: true
++                            text: dev.modelData.alias
++                            elide: Text.ElideRight
++                            color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                        }
++
++                        StyledText {
++                            Layout.fillWidth: true
++                            text: (dev.modelData.deviceModel ? dev.modelData.deviceModel + " · " : "") + dev.modelData.ip
++                            elide: Text.ElideRight
++                            font: Tokens.font.body.small
++                            color: Colours.palette.m3onSurfaceVariant
++                        }
++                    }
++
++                    Item {
++                        readonly property bool trusted: LocalSend.isTrusted(dev.modelData.fingerprint)
++
++                        implicitWidth: trustIcon.implicitHeight + Tokens.padding.small * 2
++                        implicitHeight: implicitWidth
++
++                        StateLayer {
++                            radius: Tokens.rounding.full
++                            color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                            onClicked: LocalSend.setTrusted(dev.modelData.fingerprint, !parent.trusted)
++                        }
++
++                        MaterialIcon {
++                            id: trustIcon
++
++                            anchors.centerIn: parent
++                            text: parent.trusted ? "verified_user" : "shield"
++                            fill: parent.trusted ? 1 : 0
++                            color: parent.trusted ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++                        }
++                    }
++                }
++            }
++        }
++
++        // ---------------------------------------------------------- envoi
++        StyledRect {
++            id: dropZone
++
++            Layout.fillWidth: true
++            implicitHeight: 72
++            radius: Tokens.rounding.large
++            color: drop.containsDrag ? Colours.palette.m3primaryContainer : Colours.tPalette.m3surfaceContainer
++            opacity: LocalSend.selected ? 1 : 0.5
++            border.width: 2
++            border.color: drop.containsDrag ? Colours.palette.m3primary : Colours.palette.m3outlineVariant
++
++            DropArea {
++                id: drop
++
++                anchors.fill: parent
++                enabled: !!LocalSend.selected && !LocalSend.busy
++                onDropped: e => {
++                    if (e.hasUrls)
++                        LocalSend.sendFiles(e.urls.map(u => u.toString()));
++                    else if (e.hasText)
++                        LocalSend.sendText(e.text);
++                }
++            }
++
++            StateLayer {
++                radius: dropZone.radius
++                disabled: !LocalSend.selected || LocalSend.busy
++                onClicked: LocalSend.pickFiles()
++            }
++
++            ColumnLayout {
++                anchors.centerIn: parent
++                spacing: Tokens.spacing.small
++
++                MaterialIcon {
++                    Layout.alignment: Qt.AlignHCenter
++                    text: drop.containsDrag ? "file_download" : "upload_file"
++                    fontStyle: Tokens.font.icon.builders.large.build()
++                    color: drop.containsDrag ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurfaceVariant
++                }
++
++                StyledText {
++                    Layout.alignment: Qt.AlignHCenter
++                    text: LocalSend.selected ? "Envoyer à " + LocalSend.selected.alias + " : glisse ou clique" : "Choisis d'abord un appareil"
++                    font: Tokens.font.body.small
++                    color: drop.containsDrag ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurfaceVariant
++                }
++            }
++        }
++
++        // Fichiers récents : un clic = envoi direct
++        StyledText {
++            visible: LocalSend.recent.length > 0
++            text: "Récents · clic pour envoyer"
++            font: Tokens.font.label.large
++            color: Colours.palette.m3onSurfaceVariant
++        }
++
++        Flickable {
++            Layout.fillWidth: true
++            visible: LocalSend.recent.length > 0
++            implicitHeight: recentRow.implicitHeight
++            contentWidth: recentRow.implicitWidth
++            flickableDirection: Flickable.HorizontalFlick
++            boundsBehavior: Flickable.StopAtBounds
++            clip: true
++            opacity: LocalSend.selected && !LocalSend.busy ? 1 : 0.5
++
++            Row {
++                id: recentRow
++
++                spacing: Tokens.spacing.small
++
++                Repeater {
++                    model: ScriptModel {
++                        values: LocalSend.recent
++                        objectProp: "path"
++                    }
++
++                    StyledRect {
++                        id: rf
++
++                        required property var modelData
++
++                        width: 84
++                        height: 100
++                        radius: Tokens.rounding.medium
++                        color: Colours.tPalette.m3surfaceContainer
++                        clip: true
++
++                        Image {
++                            id: thumb
++
++                            visible: rf.modelData.image && status === Image.Ready
++                            anchors.left: parent.left
++                            anchors.right: parent.right
++                            anchors.top: parent.top
++                            height: 68
++                            source: rf.modelData.image ? "file://" + rf.modelData.path.split("/").map(encodeURIComponent).join("/") : ""
++                            sourceSize.width: 168
++                            sourceSize.height: 136
++                            fillMode: Image.PreserveAspectCrop
++                            asynchronous: true
++                            cache: true
++                        }
++
++                        MaterialIcon {
++                            visible: !thumb.visible
++                            anchors.horizontalCenter: parent.horizontalCenter
++                            y: 34 - height / 2
++                            text: "description"
++                            fontStyle: Tokens.font.icon.builders.large.build()
++                            color: Colours.palette.m3onSurfaceVariant
++                        }
++
++                        StyledText {
++                            anchors.left: parent.left
++                            anchors.right: parent.right
++                            anchors.bottom: parent.bottom
++                            anchors.margins: Tokens.padding.small
++                            text: rf.modelData.name
++                            elide: Text.ElideMiddle
++                            font: Tokens.font.body.small
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++
++                        StateLayer {
++                            radius: rf.radius
++                            disabled: !LocalSend.selected || LocalSend.busy
++                            onClicked: LocalSend.sendFiles([rf.modelData.path])
++                        }
++                    }
++                }
++            }
++        }
++
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.small
++            opacity: LocalSend.selected && !LocalSend.busy ? 1 : 0.5
++
++            IconTextButton {
++                Layout.fillWidth: true
++                enabled: !!LocalSend.selected && !LocalSend.busy
++                icon: "content_paste"
++                text: "Presse-papier"
++                verticalPadding: Tokens.padding.extraSmall
++                onClicked: LocalSend.sendClipboard()
++            }
++
++            IconTextButton {
++                Layout.fillWidth: true
++                enabled: !!LocalSend.selected && !LocalSend.busy
++                icon: "folder_open"
++                text: "Fichiers…"
++                verticalPadding: Tokens.padding.extraSmall
++                onClicked: LocalSend.pickFiles()
++            }
++        }
++
++        Progress {
++            visible: LocalSend.status !== ""
++            status: LocalSend.status
++            text: LocalSend.message
++            value: LocalSend.progress
++            icon: LocalSend.status === "done" ? "check_circle" : LocalSend.status === "error" ? "error" : LocalSend.status === "waiting" ? "hourglass_top" : "upload"
++        }
++
++        // ---------------------------------------------------------- reçus
++        StyledText {
++            visible: LocalSend.history.length > 0
++            Layout.topMargin: Tokens.spacing.small
++            text: "Reçus récemment"
++            font: Tokens.font.label.large
++            color: Colours.palette.m3onSurfaceVariant
++        }
++
++        Repeater {
++            model: ScriptModel {
++                values: LocalSend.history.slice(0, 5)
++            }
++
++            StyledRect {
++                id: item
++
++                required property var modelData
++                readonly property bool isText: modelData.kind === "text"
++
++                Layout.fillWidth: true
++                implicitHeight: itemRow.implicitHeight + Tokens.padding.small * 2
++                radius: Tokens.rounding.medium
++                color: Colours.tPalette.m3surfaceContainer
++
++                StateLayer {
++                    radius: item.radius
++                    onClicked: item.isText ? LocalSend.copyText(item.modelData.text) : LocalSend.openPath(item.modelData.path)
++                }
++
++                RowLayout {
++                    id: itemRow
++
++                    anchors.fill: parent
++                    anchors.margins: Tokens.padding.small
++                    anchors.leftMargin: Tokens.padding.medium
++                    spacing: Tokens.spacing.medium
++
++                    MaterialIcon {
++                        text: item.isText ? "chat" : "description"
++                        color: Colours.palette.m3primary
++                    }
++
++                    ColumnLayout {
++                        Layout.fillWidth: true
++                        spacing: 0
++
++                        StyledText {
++                            Layout.fillWidth: true
++                            text: item.isText ? item.modelData.text : item.modelData.name
++                            elide: Text.ElideRight
++                            maximumLineCount: 2
++                            wrapMode: item.isText ? Text.WordWrap : Text.NoWrap
++                        }
++
++                        StyledText {
++                            Layout.fillWidth: true
++                            text: "de " + item.modelData.sender + " · " + Qt.formatTime(item.modelData.time, "HH:mm") + (item.isText ? " · clic pour copier" : " · clic pour ouvrir")
++                            font: Tokens.font.body.small
++                            color: Colours.palette.m3onSurfaceVariant
++                            elide: Text.ElideRight
++                        }
++                    }
++
++                    Item {
++                        visible: !item.isText
++                        implicitWidth: folderIcon.implicitHeight + Tokens.padding.small * 2
++                        implicitHeight: implicitWidth
++
++                        StateLayer {
++                            radius: Tokens.rounding.full
++                            onClicked: LocalSend.showInFolder(item.modelData.path)
++                        }
++
++                        MaterialIcon {
++                            id: folderIcon
++
++                            anchors.centerIn: parent
++                            text: "folder"
++                        }
++                    }
++                }
++            }
++        }
++
++        // ---------------------------------------------------------- option
++        RowLayout {
++            Layout.fillWidth: true
++            Layout.topMargin: Tokens.spacing.small
++            spacing: Tokens.spacing.small
++
++            MaterialIcon {
++                text: "verified_user"
++                fill: 1
++                color: Colours.palette.m3onSurfaceVariant
++                fontStyle: Tokens.font.icon.small
++            }
++
++            StyledText {
++                Layout.fillWidth: true
++                text: "Appareils de confiance : leurs fichiers sont acceptés sans demander (identité vérifiée)"
++                wrapMode: Text.WordWrap
++                font: Tokens.font.body.small
++                color: Colours.palette.m3onSurfaceVariant
++            }
++        }
++    }
++
++    component Progress: ColumnLayout {
++        property string status
++        property string text
++        property real value
++        property string icon
++
++        Layout.fillWidth: true
++        spacing: Tokens.spacing.small
++
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.small
++
++            MaterialIcon {
++                text: parent.parent.icon
++                color: parent.parent.status === "error" ? Colours.palette.m3error : Colours.palette.m3primary
++            }
++
++            StyledText {
++                Layout.fillWidth: true
++                text: parent.parent.text
++                elide: Text.ElideRight
++                color: parent.parent.status === "error" ? Colours.palette.m3error : Colours.palette.m3onSurface
++            }
++        }
++
++        Loader {
++            Layout.fillWidth: true
++            active: parent.status === "sending" || parent.status === "receiving"
++            visible: active
++            sourceComponent: StyledProgressBar {
++                value: parent?.parent?.value ?? 0
++            }
++        }
++    }
++}
+--- a/services/LocalSend.qml
++++ b/services/LocalSend.qml
+@@ -0,0 +1,299 @@
++pragma Singleton
++
++import QtQuick
++import Quickshell
++import Quickshell.Io
++import Caelestia.Config
++
++// LocalSend intégré au shell (onglet « Partage » du dashboard).
++// Le réseau est géré par ~/.local/bin/localsend-widget (mode daemon) qui
++// remplace l'appli LocalSend : même nom, même certificat, réception comprise.
++Singleton {
++    id: root
++
++    readonly property string helper: Quickshell.env("HOME") + "/.local/bin/localsend-widget"
++
++    property bool ready: false
++    property string fatal: ""
++    property var trusted: []        // empreintes des appareils de confiance
++
++    property var devices: []
++    property var selected: null
++    property bool scanning: false
++
++    // Envoi
++    property bool busy: false
++    property string status: ""      // "", waiting, sending, done, error
++    property string message: ""
++    property real progress: 0
++
++    // Réception
++    property var incoming: null     // { sender, files: [{name, size}] }
++    property string recvStatus: ""  // "", receiving, done, error
++    property string recvMessage: ""
++    property real recvProgress: 0
++    property var history: []        // [{ kind: "file"|"text", name, path, text, sender, time }]
++    property var recent: []         // fichiers récents du PC : [{ path, name, size, image }]
++
++    function start(): void {
++        if (!daemon.running)
++            daemon.running = true;
++    }
++
++    function cmd(obj: var): void {
++        if (daemon.running)
++            daemon.write(JSON.stringify(obj) + "\n");
++    }
++
++    function refresh(): void {
++        if (!scanning)
++            cmd({ cmd: "refresh" });
++    }
++
++    function select(device: var): void {
++        selected = device;
++    }
++
++    function sendFiles(paths: var): void {
++        const files = paths.map(p => decodeURIComponent(String(p).trim().replace(/^file:\/\//, ""))).filter(p => p.length > 0 && !p.startsWith("#"));
++        if (!selected || busy || files.length === 0)
++            return;
++        busy = true;
++        status = "waiting";
++        message = "Connexion…";
++        progress = 0;
++        cmd({ cmd: "send", ip: selected.ip, port: selected.port, paths: files });
++    }
++
++    function sendText(text: string): void {
++        if (!selected || busy || !text.trim())
++            return;
++        busy = true;
++        status = "waiting";
++        message = "Connexion…";
++        cmd({ cmd: "text", ip: selected.ip, port: selected.port, text: text });
++    }
++
++    function loadRecent(): void {
++        cmd({ cmd: "recent" });
++    }
++
++    function sendClipboard(): void {
++        if (selected && !busy)
++            clipProc.running = true;
++    }
++
++    function pickFiles(): void {
++        if (selected && !busy)
++            pickProc.running = true;
++    }
++
++    function accept(): void {
++        cmd({ cmd: "accept" });
++        incoming = null;
++    }
++
++    // Accepte et fait confiance à l'appareil pour les prochaines fois
++    function acceptAndTrust(): void {
++        if (incoming?.fingerprint)
++            setTrusted(incoming.fingerprint, true);
++        accept();
++    }
++
++    function isTrusted(fingerprint: string): bool {
++        return trusted.includes(fingerprint);
++    }
++
++    function reject(): void {
++        cmd({ cmd: "reject" });
++        incoming = null;
++    }
++
++    function setTrusted(fingerprint: string, value: bool): void {
++        trusted = value ? [...trusted.filter(f => f !== fingerprint), fingerprint] : trusted.filter(f => f !== fingerprint);
++        cmd({ cmd: "trust", fingerprint: fingerprint, value: value });
++    }
++
++    function openPath(path: string): void {
++        Quickshell.execDetached(["xdg-open", path]);
++    }
++
++    function showInFolder(path: string): void {
++        Quickshell.execDetached(["dbus-send", "--session", "--dest=org.freedesktop.FileManager1", "--type=method_call", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems", "array:string:file://" + path, "string:"]);
++    }
++
++    function copyText(text: string): void {
++        Quickshell.execDetached(["wl-copy", text]);
++    }
++
++    function addHistory(entry: var): void {
++        entry.time = new Date();
++        history = [entry, ...history].slice(0, 8);
++    }
++
++    // Index de l'onglet « Partage » (toujours le dernier du dashboard)
++    function tabIndex(): int {
++        const d = GlobalConfig.forScreen(ShellState.forActive().modelData.name).dashboard;
++        return [d.showDashboard, d.showMedia, d.showPerformance, d.showWeather].filter(x => x).length;
++    }
++
++    // Affiche le dashboard sur l'onglet Partage (sans le refermer)
++    function reveal(): void {
++        const s = ShellState.forActive();
++        s.dashboardTab = tabIndex();
++        s.dashboard = true;
++    }
++
++    // Super+A : ouvre / ferme
++    function open(): void {
++        const s = ShellState.forActive();
++        if (s.dashboard && s.dashboardTab === tabIndex()) {
++            s.dashboard = false;
++            return;
++        }
++        reveal();
++        refresh();
++        cmd({ cmd: "recent" });
++    }
++
++    function handle(ev: var): void {
++        switch (ev.event) {
++        case "ready":
++            ready = true;
++            fatal = "";
++            break;
++        case "fatal":
++            fatal = ev.message;
++            break;
++        case "trusted":
++            trusted = ev.fingerprints;
++            break;
++        case "recent":
++            recent = ev.files;
++            break;
++        case "scanning":
++            scanning = ev.value;
++            break;
++        case "devices":
++            devices = ev.devices;
++            if (selected)
++                selected = devices.find(d => d.fingerprint === selected.fingerprint) ?? null;
++            if (!selected && devices.length > 0)
++                selected = devices[0];
++            break;
++        case "send":
++            status = ev.status;
++            message = ev.message ?? "";
++            if (ev.progress !== undefined)
++                progress = ev.progress;
++            if (ev.status === "done" || ev.status === "error") {
++                busy = false;
++                clearTimer.restart();
++            }
++            break;
++        case "incoming":
++            incoming = { sender: ev.sender, fingerprint: ev.fingerprint, files: ev.files };
++            reveal();
++            break;
++        case "incoming_closed":
++            incoming = null;
++            break;
++        case "receive":
++            recvStatus = ev.status;
++            recvMessage = ev.message ?? "";
++            if (ev.progress !== undefined)
++                recvProgress = ev.progress;
++            if (ev.status === "receiving")
++                reveal();
++            if (ev.status === "done" || ev.status === "error")
++                recvClearTimer.restart();
++            break;
++        case "received":
++            addHistory({ kind: "file", name: ev.name, path: ev.path, sender: ev.sender });
++            break;
++        case "message":
++            addHistory({ kind: "text", text: ev.text, sender: ev.sender });
++            reveal();
++            break;
++        }
++    }
++
++    Process {
++        id: daemon
++
++        command: [root.helper]
++        stdinEnabled: true
++        stdout: SplitParser {
++            onRead: line => {
++                try {
++                    root.handle(JSON.parse(line));
++                } catch (e) {}
++            }
++        }
++        onExited: {
++            root.ready = false;
++            root.scanning = false;
++            root.busy = false;
++            restartTimer.restart();
++        }
++    }
++
++    Timer {
++        id: restartTimer
++
++        interval: 5000
++        onTriggered: root.start()
++    }
++
++    Process {
++        id: pickProc
++
++        command: ["zenity", "--file-selection", "--multiple", "--separator=\n", "--title=Envoyer vers " + (root.selected?.alias ?? "")]
++        stdout: StdioCollector {
++            onStreamFinished: {
++                const files = text.split("\n").filter(l => l.length > 0);
++                root.reveal();
++                if (files.length > 0)
++                    root.sendFiles(files);
++            }
++        }
++    }
++
++    Process {
++        id: clipProc
++
++        command: ["sh", "-c", "wl-paste --list-types | grep -qx text/uri-list && wl-paste -t text/uri-list | sed 's/^/F:/' || wl-paste --no-newline | sed '1s/^/T:/'"]
++        stdout: StdioCollector {
++            onStreamFinished: {
++                if (text.startsWith("F:"))
++                    root.sendFiles(text.split("\n").filter(l => l.startsWith("F:")).map(l => l.slice(2)));
++                else if (text.startsWith("T:"))
++                    root.sendText(text.slice(2));
++            }
++        }
++    }
++
++    Timer {
++        id: clearTimer
++
++        interval: 6000
++        onTriggered: {
++            if (!root.busy) {
++                root.status = "";
++                root.message = "";
++            }
++        }
++    }
++
++    Timer {
++        id: recvClearTimer
++
++        interval: 8000
++        onTriggered: {
++            if (root.recvStatus !== "receiving") {
++                root.recvStatus = "";
++                root.recvMessage = "";
++            }
++        }
++    }
++}
+--- a/modules/Shortcuts.qml
++++ b/modules/Shortcuts.qml
+@@ -137,6 +137,15 @@
+ 
+     IpcHandler {
+         function open(): void {
++            LocalSend.open();
++        }
++
++        target: "localsend"
++        Component.onCompleted: LocalSend.start() // service d'envoi/réception au démarrage
++    }
++
++    IpcHandler {
++        function open(): void {
+             WindowFactory.create();
+         }
+ 

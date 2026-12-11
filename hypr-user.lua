@@ -92,6 +92,15 @@ hl.on("hyprland.start", function()
 end)
 
 ------------------------------------------------------------
+-- LocalSend (« AirDrop » avec le téléphone), intégré au shell
+--   Super+A : ouvre le dashboard sur l'onglet « Partage »
+--   Envoi + réception par bin/localsend-widget, lancé par le shell
+--   (patch shell 03). Ne PAS lancer l'appli LocalSend en même temps :
+--   elle prendrait le même port (53317).
+------------------------------------------------------------
+hl.bind("SUPER + A", hl.dsp.exec_cmd("qs -c caelestia ipc call localsend open"))
+
+------------------------------------------------------------
 -- Lunar Client (MC) : plein écran géré par Hyprland, pas par le jeu.
 -- Le plein écran interne de MC 1.8.9 (LWJGL2/X11) capture la souris
 -- et bloque les clics dans Steam et les autres applis XWayland.

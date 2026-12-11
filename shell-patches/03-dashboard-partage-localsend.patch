@@ -28,7 +28,7 @@
              }
 --- a/modules/dashboard/LocalSendTab.qml
 +++ b/modules/dashboard/LocalSendTab.qml
-@@ -0,0 +1,596 @@
+@@ -0,0 +1,735 @@
 +pragma ComponentBehavior: Bound
 +
 +import QtQuick
@@ -45,6 +45,9 @@
 +
 +    implicitWidth: 460
 +    implicitHeight: layout.implicitHeight + Tokens.padding.large * 2
++
++    property bool devicesOpen: false
++    property bool historyOpen: false
 +
 +    Component.onCompleted: LocalSend.loadRecent()
 +
@@ -89,7 +92,8 @@
 +
 +                StyledText {
 +                    Layout.fillWidth: true
-+                    text: LocalSend.fatal || (LocalSend.ready ? "Visible en tant que « YeloStia »" : "Démarrage…")
++                    visible: text !== ""
++                    text: LocalSend.fatal
 +                    color: LocalSend.fatal ? Colours.palette.m3error : Colours.palette.m3onSurfaceVariant
 +                    font: Tokens.font.body.small
 +                    elide: Text.ElideRight
@@ -220,92 +224,156 @@
 +            status: LocalSend.recvStatus
 +            text: LocalSend.recvMessage
 +            value: LocalSend.recvProgress
-+            icon: LocalSend.recvStatus === "done" ? "download_done" : LocalSend.recvStatus === "error" ? "error" : "download"
++            icon: LocalSend.recvStatus === "done" ? "download_done" : LocalSend.recvStatus === "error" ? "error" : LocalSend.recvStatus === "cancelled" ? "cancel" : "download"
++            onCancel: LocalSend.cancelReceive()
 +        }
 +
-+        // ---------------------------------------------------------- appareils
-+        StyledText {
-+            visible: LocalSend.devices.length === 0
++        // ---------------------------------------------------------- appareil (menu déroulant)
++        StyledRect {
++            id: devBtn
++
 +            Layout.fillWidth: true
-+            wrapMode: Text.WordWrap
-+            text: LocalSend.scanning ? "Recherche des appareils…" : "Aucun appareil trouvé.\nOuvre LocalSend sur ton téléphone (il apparaît tout seul)."
-+            color: Colours.palette.m3onSurfaceVariant
-+            font: Tokens.font.body.small
-+        }
++            implicitHeight: devBtnRow.implicitHeight + Tokens.padding.medium * 2
++            radius: Tokens.rounding.large
++            color: LocalSend.selected ? Colours.palette.m3secondaryContainer : Colours.tPalette.m3surfaceContainer
 +
-+        Repeater {
-+            model: ScriptModel {
-+                values: LocalSend.devices
-+                objectProp: "fingerprint"
++            StateLayer {
++                radius: devBtn.radius
++                color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                onClicked: root.devicesOpen = !root.devicesOpen
 +            }
 +
-+            StyledRect {
-+                id: dev
++            RowLayout {
++                id: devBtnRow
 +
-+                required property var modelData
-+                readonly property bool isSelected: LocalSend.selected?.fingerprint === modelData.fingerprint
++                anchors.fill: parent
++                anchors.margins: Tokens.padding.medium
++                spacing: Tokens.spacing.medium
 +
-+                Layout.fillWidth: true
-+                implicitHeight: devRow.implicitHeight + Tokens.padding.medium * 2
-+                radius: Tokens.rounding.large
-+                color: isSelected ? Colours.palette.m3secondaryContainer : Colours.tPalette.m3surfaceContainer
-+
-+                StateLayer {
-+                    radius: dev.radius
-+                    onClicked: LocalSend.select(dev.modelData)
++                MaterialIcon {
++                    text: !LocalSend.selected ? "devices" : LocalSend.selected.deviceType === "desktop" ? "computer" : "smartphone"
++                    color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurfaceVariant
 +                }
 +
-+                RowLayout {
-+                    id: devRow
++                ColumnLayout {
++                    Layout.fillWidth: true
++                    spacing: 0
 +
-+                    anchors.fill: parent
-+                    anchors.margins: Tokens.padding.medium
-+                    spacing: Tokens.spacing.medium
-+
-+                    MaterialIcon {
-+                        text: dev.modelData.deviceType === "desktop" ? "computer" : dev.modelData.deviceType === "web" ? "language" : "smartphone"
-+                        color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
-+                    }
-+
-+                    ColumnLayout {
++                    StyledText {
 +                        Layout.fillWidth: true
-+                        spacing: 0
++                        text: LocalSend.selected ? LocalSend.selected.alias : (LocalSend.scanning ? "Recherche des appareils…" : "Aucun appareil")
++                        elide: Text.ElideRight
++                        color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                    }
 +
-+                        StyledText {
-+                            Layout.fillWidth: true
-+                            text: dev.modelData.alias
-+                            elide: Text.ElideRight
-+                            color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
-+                        }
++                    StyledText {
++                        Layout.fillWidth: true
++                        text: LocalSend.selected ? LocalSend.selected.ip : "Ouvre LocalSend sur ton téléphone"
++                        elide: Text.ElideRight
++                        font: Tokens.font.body.small
++                        color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurfaceVariant
++                    }
++                }
 +
-+                        StyledText {
-+                            Layout.fillWidth: true
-+                            text: (dev.modelData.deviceModel ? dev.modelData.deviceModel + " · " : "") + dev.modelData.ip
-+                            elide: Text.ElideRight
-+                            font: Tokens.font.body.small
-+                            color: Colours.palette.m3onSurfaceVariant
++                MaterialIcon {
++                    text: root.devicesOpen ? "expand_less" : "expand_more"
++                    color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurfaceVariant
++                }
++            }
++        }
++
++        ColumnLayout {
++            Layout.fillWidth: true
++            Layout.leftMargin: Tokens.padding.medium
++            visible: root.devicesOpen
++            spacing: Tokens.spacing.small
++
++            StyledText {
++                visible: LocalSend.devices.length === 0
++                Layout.fillWidth: true
++                wrapMode: Text.WordWrap
++                text: LocalSend.scanning ? "Recherche…" : "Aucun appareil trouvé"
++                color: Colours.palette.m3onSurfaceVariant
++                font: Tokens.font.body.small
++            }
++
++            Repeater {
++                model: ScriptModel {
++                    values: LocalSend.devices
++                    objectProp: "fingerprint"
++                }
++
++                StyledRect {
++                    id: dev
++
++                    required property var modelData
++                    readonly property bool isSelected: LocalSend.selected?.fingerprint === modelData.fingerprint
++
++                    Layout.fillWidth: true
++                    implicitHeight: devRow.implicitHeight + Tokens.padding.medium * 2
++                    radius: Tokens.rounding.large
++                    color: isSelected ? Colours.palette.m3secondaryContainer : Colours.tPalette.m3surfaceContainer
++
++                    StateLayer {
++                        radius: dev.radius
++                        onClicked: {
++                            LocalSend.select(dev.modelData);
++                            root.devicesOpen = false;
 +                        }
 +                    }
 +
-+                    Item {
-+                        readonly property bool trusted: LocalSend.isTrusted(dev.modelData.fingerprint)
++                    RowLayout {
++                        id: devRow
 +
-+                        implicitWidth: trustIcon.implicitHeight + Tokens.padding.small * 2
-+                        implicitHeight: implicitWidth
-+
-+                        StateLayer {
-+                            radius: Tokens.rounding.full
-+                            color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
-+                            onClicked: LocalSend.setTrusted(dev.modelData.fingerprint, !parent.trusted)
-+                        }
++                        anchors.fill: parent
++                        anchors.margins: Tokens.padding.medium
++                        spacing: Tokens.spacing.medium
 +
 +                        MaterialIcon {
-+                            id: trustIcon
++                            text: dev.modelData.deviceType === "desktop" ? "computer" : dev.modelData.deviceType === "web" ? "language" : "smartphone"
++                            color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                        }
 +
-+                            anchors.centerIn: parent
-+                            text: parent.trusted ? "verified_user" : "shield"
-+                            fill: parent.trusted ? 1 : 0
-+                            color: parent.trusted ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++                        ColumnLayout {
++                            Layout.fillWidth: true
++                            spacing: 0
++
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: dev.modelData.alias
++                                elide: Text.ElideRight
++                                color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                            }
++
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: (dev.modelData.deviceModel ? dev.modelData.deviceModel + " · " : "") + dev.modelData.ip
++                                elide: Text.ElideRight
++                                font: Tokens.font.body.small
++                                color: Colours.palette.m3onSurfaceVariant
++                            }
++                        }
++
++                        Item {
++                            readonly property bool trusted: LocalSend.isTrusted(dev.modelData.fingerprint)
++
++                            implicitWidth: trustIcon.implicitHeight + Tokens.padding.small * 2
++                            implicitHeight: implicitWidth
++
++                            StateLayer {
++                                radius: Tokens.rounding.full
++                                color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                                onClicked: LocalSend.setTrusted(dev.modelData.fingerprint, !parent.trusted)
++                            }
++
++                            MaterialIcon {
++                                id: trustIcon
++
++                                anchors.centerIn: parent
++                                text: parent.trusted ? "verified_user" : "shield"
++                                fill: parent.trusted ? 1 : 0
++                                color: parent.trusted ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++                            }
 +                        }
 +                    }
 +                }
@@ -356,7 +424,7 @@
 +
 +                StyledText {
 +                    Layout.alignment: Qt.AlignHCenter
-+                    text: LocalSend.selected ? "Envoyer à " + LocalSend.selected.alias + " : glisse ou clique" : "Choisis d'abord un appareil"
++                    text: LocalSend.selected ? "Glisse ou clique" : "Aucun appareil"
 +                    font: Tokens.font.body.small
 +                    color: drop.containsDrag ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurfaceVariant
 +                }
@@ -366,7 +434,7 @@
 +        // Fichiers récents : un clic = envoi direct
 +        StyledText {
 +            visible: LocalSend.recent.length > 0
-+            text: "Récents · clic pour envoyer"
++            text: "Récents"
 +            font: Tokens.font.label.large
 +            color: Colours.palette.m3onSurfaceVariant
 +        }
@@ -478,122 +546,184 @@
 +            status: LocalSend.status
 +            text: LocalSend.message
 +            value: LocalSend.progress
-+            icon: LocalSend.status === "done" ? "check_circle" : LocalSend.status === "error" ? "error" : LocalSend.status === "waiting" ? "hourglass_top" : "upload"
++            icon: LocalSend.status === "done" ? "check_circle" : LocalSend.status === "error" ? "error" : LocalSend.status === "cancelled" ? "cancel" : LocalSend.status === "waiting" ? "hourglass_top" : "upload"
++            onCancel: LocalSend.cancelSend()
 +        }
 +
-+        // ---------------------------------------------------------- reçus
-+        StyledText {
-+            visible: LocalSend.history.length > 0
-+            Layout.topMargin: Tokens.spacing.small
-+            text: "Reçus récemment"
-+            font: Tokens.font.label.large
-+            color: Colours.palette.m3onSurfaceVariant
-+        }
-+
-+        Repeater {
-+            model: ScriptModel {
-+                values: LocalSend.history.slice(0, 5)
-+            }
-+
-+            StyledRect {
-+                id: item
-+
-+                required property var modelData
-+                readonly property bool isText: modelData.kind === "text"
-+
-+                Layout.fillWidth: true
-+                implicitHeight: itemRow.implicitHeight + Tokens.padding.small * 2
-+                radius: Tokens.rounding.medium
-+                color: Colours.tPalette.m3surfaceContainer
-+
-+                StateLayer {
-+                    radius: item.radius
-+                    onClicked: item.isText ? LocalSend.copyText(item.modelData.text) : LocalSend.openPath(item.modelData.path)
-+                }
-+
-+                RowLayout {
-+                    id: itemRow
-+
-+                    anchors.fill: parent
-+                    anchors.margins: Tokens.padding.small
-+                    anchors.leftMargin: Tokens.padding.medium
-+                    spacing: Tokens.spacing.medium
-+
-+                    MaterialIcon {
-+                        text: item.isText ? "chat" : "description"
-+                        color: Colours.palette.m3primary
-+                    }
-+
-+                    ColumnLayout {
-+                        Layout.fillWidth: true
-+                        spacing: 0
-+
-+                        StyledText {
-+                            Layout.fillWidth: true
-+                            text: item.isText ? item.modelData.text : item.modelData.name
-+                            elide: Text.ElideRight
-+                            maximumLineCount: 2
-+                            wrapMode: item.isText ? Text.WordWrap : Text.NoWrap
-+                        }
-+
-+                        StyledText {
-+                            Layout.fillWidth: true
-+                            text: "de " + item.modelData.sender + " · " + Qt.formatTime(item.modelData.time, "HH:mm") + (item.isText ? " · clic pour copier" : " · clic pour ouvrir")
-+                            font: Tokens.font.body.small
-+                            color: Colours.palette.m3onSurfaceVariant
-+                            elide: Text.ElideRight
-+                        }
-+                    }
-+
-+                    Item {
-+                        visible: !item.isText
-+                        implicitWidth: folderIcon.implicitHeight + Tokens.padding.small * 2
-+                        implicitHeight: implicitWidth
-+
-+                        StateLayer {
-+                            radius: Tokens.rounding.full
-+                            onClicked: LocalSend.showInFolder(item.modelData.path)
-+                        }
-+
-+                        MaterialIcon {
-+                            id: folderIcon
-+
-+                            anchors.centerIn: parent
-+                            text: "folder"
-+                        }
-+                    }
-+                }
-+            }
-+        }
-+
-+        // ---------------------------------------------------------- option
++        // ---------------------------------------------------------- reçus (repliable)
 +        RowLayout {
 +            Layout.fillWidth: true
 +            Layout.topMargin: Tokens.spacing.small
++            visible: LocalSend.history.length > 0
 +            spacing: Tokens.spacing.small
 +
-+            MaterialIcon {
-+                text: "verified_user"
-+                fill: 1
-+                color: Colours.palette.m3onSurfaceVariant
-+                fontStyle: Tokens.font.icon.small
++            StyledRect {
++                id: hisBtn
++
++                Layout.fillWidth: true
++                implicitHeight: hisBtnRow.implicitHeight + Tokens.padding.small * 2
++                radius: Tokens.rounding.full
++                color: "transparent"
++
++                StateLayer {
++                    radius: hisBtn.radius
++                    onClicked: root.historyOpen = !root.historyOpen
++                }
++
++                RowLayout {
++                    id: hisBtnRow
++
++                    anchors.fill: parent
++                    anchors.margins: Tokens.padding.small
++                    spacing: Tokens.spacing.small
++
++                    MaterialIcon {
++                        text: "inbox"
++                        color: Colours.palette.m3onSurfaceVariant
++                    }
++
++                    StyledText {
++                        Layout.fillWidth: true
++                        text: "Reçus récemment (" + LocalSend.history.length + ")"
++                        font: Tokens.font.label.large
++                        color: Colours.palette.m3onSurfaceVariant
++                    }
++
++                    MaterialIcon {
++                        text: root.historyOpen ? "expand_less" : "expand_more"
++                        color: Colours.palette.m3onSurfaceVariant
++                    }
++                }
 +            }
 +
-+            StyledText {
-+                Layout.fillWidth: true
-+                text: "Appareils de confiance : leurs fichiers sont acceptés sans demander (identité vérifiée)"
-+                wrapMode: Text.WordWrap
-+                font: Tokens.font.body.small
-+                color: Colours.palette.m3onSurfaceVariant
++            IconTextButton {
++                visible: root.historyOpen
++                icon: "delete_sweep"
++                text: "Tout effacer"
++                type: ButtonBase.Text
++                verticalPadding: Tokens.padding.extraSmall
++                onClicked: LocalSend.clearHistory()
++            }
++        }
++
++        ColumnLayout {
++            Layout.fillWidth: true
++            visible: root.historyOpen && LocalSend.history.length > 0
++            spacing: Tokens.spacing.small
++
++            Repeater {
++                model: ScriptModel {
++                    values: LocalSend.history
++                    objectProp: "id"
++                }
++
++                StyledRect {
++                    id: item
++
++                    required property var modelData
++                    readonly property bool isText: modelData.kind === "text"
++
++                    Layout.fillWidth: true
++                    implicitHeight: itemRow.implicitHeight + Tokens.padding.small * 2
++                    radius: Tokens.rounding.medium
++                    color: Colours.tPalette.m3surfaceContainer
++
++                    StateLayer {
++                        radius: item.radius
++                        onClicked: item.isText ? LocalSend.copyText(item.modelData.text) : LocalSend.openPath(item.modelData.path)
++                    }
++
++                    RowLayout {
++                        id: itemRow
++
++                        anchors.fill: parent
++                        anchors.margins: Tokens.padding.small
++                        anchors.leftMargin: Tokens.padding.medium
++                        spacing: Tokens.spacing.medium
++
++                        MaterialIcon {
++                            text: item.isText ? "chat" : "description"
++                            color: Colours.palette.m3primary
++                        }
++
++                        ColumnLayout {
++                            Layout.fillWidth: true
++                            spacing: 0
++
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: item.isText ? item.modelData.text : item.modelData.name
++                                elide: Text.ElideRight
++                                maximumLineCount: 2
++                                wrapMode: item.isText ? Text.WordWrap : Text.NoWrap
++                            }
++
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: item.modelData.sender + " · " + Qt.formatTime(item.modelData.time, "HH:mm")
++                                font: Tokens.font.body.small
++                                color: Colours.palette.m3onSurfaceVariant
++                                elide: Text.ElideRight
++                            }
++                        }
++
++                        Item {
++                            visible: !item.isText
++                            implicitWidth: folderIcon.implicitHeight + Tokens.padding.small * 2
++                            implicitHeight: implicitWidth
++
++                            StateLayer {
++                                radius: Tokens.rounding.full
++                                onClicked: LocalSend.showInFolder(item.modelData.path)
++                            }
++
++                            MaterialIcon {
++                                id: folderIcon
++
++                                anchors.centerIn: parent
++                                text: "folder"
++                            }
++                        }
++
++                        SmallIconButton {
++                            icon: "close"
++                            onClicked: LocalSend.removeHistory(item.modelData.id)
++                        }
++                    }
++                }
 +            }
 +        }
 +    }
 +
++    component SmallIconButton: Item {
++        property string icon
++        signal clicked
++
++        implicitWidth: sibIcon.implicitHeight + Tokens.padding.small * 2
++        implicitHeight: implicitWidth
++
++        StateLayer {
++            radius: Tokens.rounding.full
++            onClicked: parent.clicked()
++        }
++
++        MaterialIcon {
++            id: sibIcon
++
++            anchors.centerIn: parent
++            text: parent.icon
++        }
++    }
++
 +    component Progress: ColumnLayout {
++        id: prog
++
 +        property string status
 +        property string text
 +        property real value
 +        property string icon
++        readonly property bool active: status === "waiting" || status === "sending" || status === "receiving"
++        signal cancel
 +
 +        Layout.fillWidth: true
 +        spacing: Tokens.spacing.small
@@ -603,31 +733,40 @@
 +            spacing: Tokens.spacing.small
 +
 +            MaterialIcon {
-+                text: parent.parent.icon
-+                color: parent.parent.status === "error" ? Colours.palette.m3error : Colours.palette.m3primary
++                text: prog.icon
++                color: prog.status === "error" ? Colours.palette.m3error : Colours.palette.m3primary
 +            }
 +
 +            StyledText {
 +                Layout.fillWidth: true
-+                text: parent.parent.text
++                text: prog.text
 +                elide: Text.ElideRight
-+                color: parent.parent.status === "error" ? Colours.palette.m3error : Colours.palette.m3onSurface
++                color: prog.status === "error" ? Colours.palette.m3error : Colours.palette.m3onSurface
++            }
++
++            IconTextButton {
++                visible: prog.active
++                icon: "cancel"
++                text: "Annuler"
++                type: ButtonBase.Text
++                verticalPadding: Tokens.padding.extraSmall
++                onClicked: prog.cancel()
 +            }
 +        }
 +
 +        Loader {
 +            Layout.fillWidth: true
-+            active: parent.status === "sending" || parent.status === "receiving"
++            active: prog.status === "sending" || prog.status === "receiving"
 +            visible: active
 +            sourceComponent: StyledProgressBar {
-+                value: parent?.parent?.value ?? 0
++                value: prog.value
 +            }
 +        }
 +    }
 +}
 --- a/services/LocalSend.qml
 +++ b/services/LocalSend.qml
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,318 @@
 +pragma Singleton
 +
 +import QtQuick
@@ -756,9 +895,28 @@
 +        Quickshell.execDetached(["wl-copy", text]);
 +    }
 +
++    property int historySeq: 0
++
 +    function addHistory(entry: var): void {
 +        entry.time = new Date();
-+        history = [entry, ...history].slice(0, 8);
++        entry.id = ++historySeq;
++        history = [entry, ...history].slice(0, 20);
++    }
++
++    function removeHistory(id: int): void {
++        history = history.filter(h => h.id !== id);
++    }
++
++    function clearHistory(): void {
++        history = [];
++    }
++
++    function cancelSend(): void {
++        cmd({ cmd: "cancel_send" });
++    }
++
++    function cancelReceive(): void {
++        cmd({ cmd: "cancel_receive" });
 +    }
 +
 +    // Index de l'onglet « Partage » (toujours le dernier du dashboard)
@@ -816,7 +974,7 @@
 +            message = ev.message ?? "";
 +            if (ev.progress !== undefined)
 +                progress = ev.progress;
-+            if (ev.status === "done" || ev.status === "error") {
++            if (ev.status === "done" || ev.status === "error" || ev.status === "cancelled") {
 +                busy = false;
 +                clearTimer.restart();
 +            }
@@ -835,7 +993,7 @@
 +                recvProgress = ev.progress;
 +            if (ev.status === "receiving")
 +                reveal();
-+            if (ev.status === "done" || ev.status === "error")
++            if (ev.status === "done" || ev.status === "error" || ev.status === "cancelled")
 +                recvClearTimer.restart();
 +            break;
 +        case "received":

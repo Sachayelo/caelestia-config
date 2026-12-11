@@ -8,6 +8,7 @@ l'appli LocalSend (même nom, même certificat => même appareil pour le télép
            {"cmd":"refresh"} | {"cmd":"send","ip":..,"port":..,"paths":[..]}
            {"cmd":"text","ip":..,"port":..,"text":..} | {"cmd":"accept"} | {"cmd":"reject"}
            {"cmd":"trust","fingerprint":..,"value":true}
+           {"cmd":"cancel_send"} | {"cmd":"cancel_receive"}
   stdout : événements JSON, un par ligne (devices, incoming, message, receive, received, send…)
 """
 import http.client
@@ -29,7 +30,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 PREFS = os.path.expanduser("~/.local/share/org.localsend.localsend_app/shared_preferences.json")
 STATE = os.path.expanduser("~/.cache/localsend-widget")
-MCAST_GRP, PORT = "224.0.0.167", 53317
+MCAST_GRP = "224.0.0.167"
+PORT = int(os.environ.get("LOCALSEND_WIDGET_PORT", 53317))  # autre port : tests uniquement
 API = "/api/localsend/v2"
 
 CTX = ssl.create_default_context()
@@ -274,6 +276,7 @@ class Incoming:
         self.session = None      # dict : id, sender, files{id:meta}, tokens{id:token}, received
         self.decision = None
         self.event = threading.Event()
+        self.cancelled = threading.Event()
 
 
 INC = Incoming()
@@ -304,9 +307,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def body_chunks(self, size=256 * 1024):
+        """Lit le corps de la requête, avec ou sans « Transfer-Encoding: chunked »
+        (le téléphone envoie les fichiers en chunked, sans Content-Length)."""
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            while True:
+                line = self.rfile.readline(1024)
+                if not line:
+                    return
+                n = int(line.split(b";")[0].strip() or b"0", 16)
+                if n == 0:
+                    while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
+                        pass  # trailers éventuels
+                    return
+                while n > 0:
+                    chunk = self.rfile.read(min(n, size))
+                    if not chunk:
+                        return
+                    n -= len(chunk)
+                    yield chunk
+                self.rfile.readline(16)  # CRLF de fin de morceau
+        elif self.headers.get("Content-Length") is not None:
+            left = int(self.headers["Content-Length"])
+            while left > 0:
+                chunk = self.rfile.read(min(left, size))
+                if not chunk:
+                    return
+                left -= len(chunk)
+                yield chunk
+        else:
+            self.close_connection = True
+            while chunk := self.rfile.read1(size):
+                yield chunk
+
     def body_json(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        return json.loads(self.rfile.read(n) or b"{}")
+        return json.loads(b"".join(self.body_chunks()) or b"{}")
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -358,6 +393,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                            "received": 0, "paths": []}
             INC.decision = None
             INC.event.clear()
+            INC.cancelled.clear()
 
         summary = [{"name": f.get("fileName"), "size": int(f.get("size") or 0)} for f in files.values()]
         fp = sender.get("fingerprint") or ""
@@ -384,20 +420,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not sess or q.get("sessionId") != sess["id"] or sess["tokens"].get(fid) != q.get("token"):
             return self.reply(403)
         meta = sess["files"][fid]
-        n = int(self.headers.get("Content-Length") or 0)
+        expected = int(meta.get("size") or 0)
         folder = download_dir()
         os.makedirs(folder, exist_ok=True)
         path = unique_path(folder, meta.get("fileName") or fid)
         tmp = path + ".part"
         last = 0.0
+        n = 0
         with open(tmp, "wb") as fh:
-            left = n
-            while left > 0:
-                chunk = self.rfile.read(min(left, 256 * 1024))
-                if not chunk:
+            for chunk in self.body_chunks():
+                if INC.cancelled.is_set():
                     break
                 fh.write(chunk)
-                left -= len(chunk)
+                n += len(chunk)
                 sess["received"] += len(chunk)
                 now = time.monotonic()
                 if now - last > 0.15:
@@ -405,9 +440,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     emit("receive", status="receiving", sender=sess["sender"],
                          progress=sess["received"] / max(sess["total"], 1),
                          message=f"Réception de {os.path.basename(path)}…")
-        if left > 0:
+        if INC.cancelled.is_set():
             os.unlink(tmp)
-            emit("receive", status="error", message="Réception interrompue")
+            self.close_connection = True
+            with INC.lock:
+                if INC.session is sess:
+                    INC.session = None
+            emit("receive", status="cancelled", progress=0, message="Réception annulée")
+            return self.reply(500)
+        if n != expected:
+            os.unlink(tmp)
+            emit("receive", status="error",
+                 message=f"{os.path.basename(path)} incomplet ({n} / {expected} octets), supprimé")
             return self.reply(500)
         os.rename(tmp, path)
         sess["paths"].append(path)
@@ -440,13 +484,60 @@ def make_server():
 _send_lock = threading.Lock()
 
 
+class SendState:
+    """Envoi en cours, pour pouvoir l'annuler depuis l'onglet."""
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self.conn = None
+        self.target = None   # (ip, port, https, sessionId)
+
+
+SEND = SendState()
+
+
+def track(c):
+    SEND.conn = c
+    if SEND.cancelled.is_set():
+        raise ConnectionAbortedError("annulé")
+    return c
+
+
+def cancel_send():
+    if not _send_lock.locked():
+        return
+    SEND.cancelled.set()
+    c = SEND.conn
+    if c is not None and c.sock is not None:
+        try:
+            c.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    if SEND.target and SEND.target[3]:
+        ip, port, https, sid = SEND.target
+        try:  # prévient le téléphone pour qu'il ferme son écran de réception
+            cc = conn(ip, port, https, 3)
+            cc.request("POST", f"{API}/cancel?" + urlencode({"sessionId": sid}))
+            cc.getresponse().read()
+        except (OSError, http.client.HTTPException):
+            pass
+
+
 def send(ip, port, files):
     if not _send_lock.acquire(blocking=False):
         return emit("send", status="error", message="Un envoi est déjà en cours")
+    SEND.cancelled.clear()
+    SEND.conn = None
+    SEND.target = None
     try:
         _send(ip, port, files)
     finally:
+        SEND.conn = None
+        SEND.target = None
         _send_lock.release()
+
+
+def cancelled():
+    return emit("send", status="cancelled", progress=0, message="Envoi annulé")
 
 
 def _send(ip, port, files):
@@ -464,13 +555,18 @@ def _send(ip, port, files):
 
     emit("send", status="waiting", progress=0, message=f"En attente de {alias}…")
     try:
-        c = conn(ip, port, https, 120)
+        SEND.target = (ip, port, https, None)
+        c = track(conn(ip, port, https, 120))
         c.request("POST", f"{API}/prepare-upload", json.dumps({"info": ME, "files": meta}).encode(),
                   {"Content-Type": "application/json"})
         r = c.getresponse()
         data = r.read()
     except (OSError, http.client.HTTPException) as e:
+        if SEND.cancelled.is_set():
+            return cancelled()
         return emit("send", status="error", message=f"{alias} injoignable ({e.__class__.__name__})")
+    if SEND.cancelled.is_set():
+        return cancelled()
 
     if r.status == 204:
         return emit("send", status="done", progress=1, message="Envoyé")
@@ -483,6 +579,7 @@ def _send(ip, port, files):
 
     sess = json.loads(data)
     session, tokens = sess["sessionId"], sess.get("files", {})
+    SEND.target = (ip, port, https, session)
     total = sum(f["size"] for f in files if f["id"] in tokens) or 1
     sent = 0
     for f in files:
@@ -491,7 +588,7 @@ def _send(ip, port, files):
             continue
         q = urlencode({"sessionId": session, "fileId": f["id"], "token": token})
         try:
-            c = conn(ip, port, https, 60)
+            c = track(conn(ip, port, https, 60))
             c.putrequest("POST", f"{API}/upload?{q}")
             c.putheader("Content-Type", "application/octet-stream")
             c.putheader("Content-Length", str(f["size"]))
@@ -503,6 +600,8 @@ def _send(ip, port, files):
                 last = 0.0
                 with open(f["path"], "rb") as fh:
                     while chunk := fh.read(256 * 1024):
+                        if SEND.cancelled.is_set():
+                            raise ConnectionAbortedError("annulé")
                         c.send(chunk)
                         sent += len(chunk)
                         now = time.monotonic()
@@ -515,6 +614,8 @@ def _send(ip, port, files):
             if r.status != 200:
                 return emit("send", status="error", message=f"Échec sur {f['fileName']} ({r.status})")
         except (OSError, http.client.HTTPException) as e:
+            if SEND.cancelled.is_set():
+                return cancelled()
             return emit("send", status="error", message=f"Envoi interrompu ({e.__class__.__name__})")
     n = len(files)
     emit("send", status="done", progress=1, message="Envoyé" if n == 1 else f"{n} fichiers envoyés")
@@ -606,6 +707,10 @@ def main():
         elif cmd in ("accept", "reject"):
             INC.decision = cmd == "accept"
             INC.event.set()
+        elif cmd == "cancel_send":
+            bg(cancel_send)
+        elif cmd == "cancel_receive":
+            INC.cancelled.set()
         elif cmd == "recent":
             bg(recent_files)
         elif cmd == "trust":

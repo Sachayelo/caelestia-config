@@ -39,3 +39,9 @@ hl.on("hyprland.start", function()
     pcall(function() hl.dispatch(hl.dsp.dpms({ action = "off" })) end)  -- noir immédiat
     hl.exec_cmd("$HOME/.local/bin/caelestia-boot-lock")
 end)
+
+------------------------------------------------------------
+-- Petit boost de luminosité logiciel (l'écran est déjà au max matériel)
+-- Réglage de l'intensité : BOOST dans shaders/boost.frag
+------------------------------------------------------------
+hl.config({ decoration = { screen_shader = os.getenv("HOME") .. "/.config/caelestia/shaders/boost.frag" } })

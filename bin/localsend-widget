@@ -292,6 +292,64 @@ def unique_path(folder, name):
     return path
 
 
+LOG_FILE = os.path.join(STATE, "log.txt")
+
+
+def log(msg):
+    """Petit journal pour le dépannage (~/.cache/localsend-widget/log.txt)."""
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 200_000:
+            os.replace(LOG_FILE, LOG_FILE + ".1")
+        with open(LOG_FILE, "a") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+class AskNotification:
+    """Notification « Accepter / Refuser » : reste affichée même si le
+    dashboard se ferme. Le premier qui répond (notif ou onglet) gagne."""
+
+    def __init__(self, alias, summary):
+        self.id = None
+        self.proc = None
+        n = len(summary)
+        body = summary[0]["name"] if n == 1 else f"{n} fichiers"
+        try:
+            self.proc = subprocess.Popen(
+                ["notify-send", "-p", "-w", "-a", "LocalSend", "-i", "document-save", "-u", "critical",
+                 "-A", "accept=Accepter", "-A", "reject=Refuser",
+                 f"{alias} veut t'envoyer un fichier" if n == 1 else f"{alias} veut t'envoyer {n} fichiers", body],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            return
+        threading.Thread(target=self._wait, daemon=True).start()
+
+    def _wait(self):
+        first = self.proc.stdout.readline().strip()
+        if first.isdigit():
+            self.id = first
+        action = self.proc.stdout.readline().strip()
+        if action in ("accept", "reject") and not INC.event.is_set():
+            INC.decision = action == "accept"
+            INC.event.set()
+            emit("incoming_closed")
+
+    def close(self):
+        if self.id:
+            subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                            "--object-path", "/org/freedesktop/Notifications", "--method",
+                            "org.freedesktop.Notifications.CloseNotification", self.id],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+
+def ask_notification(alias, summary):
+    return AskNotification(alias, summary)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -386,11 +444,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(204)
 
         with INC.lock:
+            if INC.session and INC.decision is not None and time.monotonic() - INC.session.get("last", 0) > 60:
+                log(f"session de {INC.session['sender']} abandonnée (inactive)")
+                INC.session = None
             if INC.session:
+                log(f"prepare de {alias} ({ip}) : 409, une autre réception est en cours")
                 return self.reply(409, {"message": "Blocked by another session"})
             INC.session = {"id": uuid.uuid4().hex, "sender": alias, "files": files,
                            "tokens": {}, "done": 0, "total": sum(int(f.get("size") or 0) for f in files.values()),
-                           "received": 0, "paths": []}
+                           "received": 0, "paths": [], "last": time.monotonic()}
             INC.decision = None
             INC.event.clear()
             INC.cancelled.clear()
@@ -401,13 +463,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             INC.decision = True
         else:
             emit("incoming", sender=alias, fingerprint=fp, files=summary)
-            INC.event.wait(90)
+            notif = ask_notification(alias, summary)
+            answered = INC.event.wait(120)
+            notif.close()
+            if not answered:
+                emit("receive", status="error", message=f"Demande de {alias} expirée (pas de réponse)")
         with INC.lock:
             sess = INC.session
             if not INC.decision or not sess:
                 INC.session = None
                 emit("incoming_closed")
+                log(f"prepare de {alias} ({ip}) : refusé/expiré")
                 return self.reply(403)
+            log(f"prepare de {alias} ({ip}) : accepté, {len(files)} fichier(s)")
             sess["tokens"] = {fid: secrets.token_hex(16) for fid in files}
         emit("receive", status="receiving", sender=alias, progress=0,
              message=f"Réception depuis {alias}…")
@@ -434,6 +502,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 fh.write(chunk)
                 n += len(chunk)
                 sess["received"] += len(chunk)
+                sess["last"] = time.monotonic()
                 now = time.monotonic()
                 if now - last > 0.15:
                     last = now
@@ -450,6 +519,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(500)
         if n != expected:
             os.unlink(tmp)
+            log(f"{os.path.basename(path)} incomplet ({n}/{expected}) depuis {sess['sender']}")
+            with INC.lock:
+                if INC.session is sess:
+                    INC.session = None
             emit("receive", status="error",
                  message=f"{os.path.basename(path)} incomplet ({n} / {expected} octets), supprimé")
             return self.reply(500)

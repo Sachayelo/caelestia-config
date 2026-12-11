@@ -28,7 +28,7 @@
              }
 --- a/modules/dashboard/LocalSendTab.qml
 +++ b/modules/dashboard/LocalSendTab.qml
-@@ -0,0 +1,735 @@
+@@ -0,0 +1,791 @@
 +pragma ComponentBehavior: Bound
 +
 +import QtQuick
@@ -39,17 +39,19 @@
 +import qs.components.controls
 +import qs.services
 +
-+// Onglet « Partage » : LocalSend (envoi et réception) avec le téléphone
++// Onglet « Partage » : LocalSend (envoi et réception), sur deux colonnes
 +Item {
 +    id: root
 +
-+    implicitWidth: 460
++    property bool devicesOpen: false
++
++    implicitWidth: 780
 +    implicitHeight: layout.implicitHeight + Tokens.padding.large * 2
 +
-+    property bool devicesOpen: false
-+    property bool historyOpen: false
-+
-+    Component.onCompleted: LocalSend.loadRecent()
++    Component.onCompleted: {
++        LocalSend.start(); // relance tout de suite le service s'il est arrêté
++        LocalSend.loadRecent();
++    }
 +
 +    function fmtSize(b: real): string {
 +        if (b < 1024)
@@ -61,6 +63,14 @@
 +        return (b / 1073741824).toFixed(2) + " Go";
 +    }
 +
++    function isImage(name: string): bool {
++        return /\.(png|jpe?g|gif|webp|bmp|avif|heic)$/i.test(name ?? "");
++    }
++
++    function fileUrl(path: string): string {
++        return "file://" + path.split("/").map(encodeURIComponent).join("/");
++    }
++
 +    ColumnLayout {
 +        id: layout
 +
@@ -70,7 +80,7 @@
 +        anchors.margins: Tokens.padding.large
 +        spacing: Tokens.spacing.medium
 +
-+        // ---------------------------------------------------------- en-tête
++        // ================================================================ en-tête
 +        RowLayout {
 +            Layout.fillWidth: true
 +            spacing: Tokens.spacing.small
@@ -81,23 +91,31 @@
 +                fontStyle: Tokens.font.icon.builders.large.build()
 +            }
 +
-+            ColumnLayout {
++            StyledText {
++                text: "LocalSend"
++                font: Tokens.font.title.medium
++            }
++
++            StyledText {
 +                Layout.fillWidth: true
-+                spacing: 0
++                Layout.leftMargin: Tokens.spacing.small
++                text: LocalSend.fatal
++                visible: text !== ""
++                color: Colours.palette.m3error
++                font: Tokens.font.body.small
++                elide: Text.ElideRight
++            }
 +
-+                StyledText {
-+                    text: "LocalSend"
-+                    font: Tokens.font.title.medium
-+                }
++            Item {
++                Layout.fillWidth: !LocalSend.fatal
++            }
 +
-+                StyledText {
-+                    Layout.fillWidth: true
-+                    visible: text !== ""
-+                    text: LocalSend.fatal
-+                    color: LocalSend.fatal ? Colours.palette.m3error : Colours.palette.m3onSurfaceVariant
-+                    font: Tokens.font.body.small
-+                    elide: Text.ElideRight
-+                }
++            IconTextButton {
++                icon: "folder_open"
++                text: "Téléchargements"
++                type: ButtonBase.Text
++                verticalPadding: Tokens.padding.extraSmall
++                onClicked: LocalSend.openDownloads()
 +            }
 +
 +            Item {
@@ -125,213 +143,47 @@
 +            }
 +        }
 +
-+        // ---------------------------------------------------------- demande entrante
-+        StyledRect {
++        RowLayout {
 +            Layout.fillWidth: true
-+            visible: LocalSend.incoming !== null
-+            implicitHeight: incomingCol.implicitHeight + Tokens.padding.large * 2
-+            radius: Tokens.rounding.large
-+            color: Colours.palette.m3primaryContainer
++            spacing: Tokens.spacing.large
 +
++            // ============================================================ ENVOYER
 +            ColumnLayout {
-+                id: incomingCol
-+
-+                anchors.fill: parent
-+                anchors.margins: Tokens.padding.large
++                Layout.preferredWidth: 420
++                Layout.maximumWidth: 420
++                Layout.alignment: Qt.AlignTop
 +                spacing: Tokens.spacing.small
 +
-+                RowLayout {
-+                    spacing: Tokens.spacing.small
-+
-+                    MaterialIcon {
-+                        text: "download"
-+                        color: Colours.palette.m3onPrimaryContainer
-+                    }
-+
-+                    StyledText {
-+                        Layout.fillWidth: true
-+                        text: (LocalSend.incoming?.sender ?? "") + " veut t'envoyer " + (LocalSend.incoming?.files.length === 1 ? "un fichier" : (LocalSend.incoming?.files.length ?? 0) + " fichiers")
-+                        color: Colours.palette.m3onPrimaryContainer
-+                        font: Tokens.font.title.small
-+                        wrapMode: Text.WordWrap
-+                    }
++                SectionTitle {
++                    icon: "upload"
++                    text: "Envoyer"
 +                }
 +
-+                Repeater {
-+                    model: ScriptModel {
-+                        values: (LocalSend.incoming?.files ?? []).slice(0, 4)
-+                    }
-+
-+                    StyledText {
-+                        required property var modelData
-+
-+                        Layout.fillWidth: true
-+                        text: "• " + modelData.name + "  (" + root.fmtSize(modelData.size) + ")"
-+                        color: Colours.palette.m3onPrimaryContainer
-+                        font: Tokens.font.body.small
-+                        elide: Text.ElideMiddle
-+                    }
-+                }
-+
-+                StyledText {
-+                    visible: (LocalSend.incoming?.files.length ?? 0) > 4
-+                    text: "… et " + ((LocalSend.incoming?.files.length ?? 0) - 4) + " autres"
-+                    color: Colours.palette.m3onPrimaryContainer
-+                    font: Tokens.font.body.small
-+                }
-+
-+                RowLayout {
-+                    Layout.topMargin: Tokens.spacing.small
-+                    spacing: Tokens.spacing.small
-+
-+                    IconTextButton {
-+                        Layout.fillWidth: true
-+                        icon: "close"
-+                        text: "Refuser"
-+                        verticalPadding: Tokens.padding.extraSmall
-+                        inactiveColour: Colours.palette.m3surfaceContainer
-+                        inactiveOnColour: Colours.palette.m3onSurface
-+                        onClicked: LocalSend.reject()
-+                    }
-+
-+                    IconTextButton {
-+                        Layout.fillWidth: true
-+                        icon: "check"
-+                        text: "Accepter"
-+                        verticalPadding: Tokens.padding.extraSmall
-+                        inactiveColour: Colours.palette.m3primary
-+                        inactiveOnColour: Colours.palette.m3onPrimary
-+                        onClicked: LocalSend.accept()
-+                    }
-+                }
-+
-+                IconTextButton {
-+                    Layout.fillWidth: true
-+                    visible: !!LocalSend.incoming?.fingerprint
-+                    icon: "verified_user"
-+                    text: "Toujours accepter de cet appareil"
-+                    type: ButtonBase.Text
-+                    verticalPadding: Tokens.padding.extraSmall
-+                    inactiveOnColour: Colours.palette.m3onPrimaryContainer
-+                    onClicked: LocalSend.acceptAndTrust()
-+                }
-+            }
-+        }
-+
-+        // ---------------------------------------------------------- réception en cours
-+        Progress {
-+            visible: LocalSend.recvStatus !== ""
-+            status: LocalSend.recvStatus
-+            text: LocalSend.recvMessage
-+            value: LocalSend.recvProgress
-+            icon: LocalSend.recvStatus === "done" ? "download_done" : LocalSend.recvStatus === "error" ? "error" : LocalSend.recvStatus === "cancelled" ? "cancel" : "download"
-+            onCancel: LocalSend.cancelReceive()
-+        }
-+
-+        // ---------------------------------------------------------- appareil (menu déroulant)
-+        StyledRect {
-+            id: devBtn
-+
-+            Layout.fillWidth: true
-+            implicitHeight: devBtnRow.implicitHeight + Tokens.padding.medium * 2
-+            radius: Tokens.rounding.large
-+            color: LocalSend.selected ? Colours.palette.m3secondaryContainer : Colours.tPalette.m3surfaceContainer
-+
-+            StateLayer {
-+                radius: devBtn.radius
-+                color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
-+                onClicked: root.devicesOpen = !root.devicesOpen
-+            }
-+
-+            RowLayout {
-+                id: devBtnRow
-+
-+                anchors.fill: parent
-+                anchors.margins: Tokens.padding.medium
-+                spacing: Tokens.spacing.medium
-+
-+                MaterialIcon {
-+                    text: !LocalSend.selected ? "devices" : LocalSend.selected.deviceType === "desktop" ? "computer" : "smartphone"
-+                    color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurfaceVariant
-+                }
-+
-+                ColumnLayout {
-+                    Layout.fillWidth: true
-+                    spacing: 0
-+
-+                    StyledText {
-+                        Layout.fillWidth: true
-+                        text: LocalSend.selected ? LocalSend.selected.alias : (LocalSend.scanning ? "Recherche des appareils…" : "Aucun appareil")
-+                        elide: Text.ElideRight
-+                        color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
-+                    }
-+
-+                    StyledText {
-+                        Layout.fillWidth: true
-+                        text: LocalSend.selected ? LocalSend.selected.ip : "Ouvre LocalSend sur ton téléphone"
-+                        elide: Text.ElideRight
-+                        font: Tokens.font.body.small
-+                        color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurfaceVariant
-+                    }
-+                }
-+
-+                MaterialIcon {
-+                    text: root.devicesOpen ? "expand_less" : "expand_more"
-+                    color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurfaceVariant
-+                }
-+            }
-+        }
-+
-+        ColumnLayout {
-+            Layout.fillWidth: true
-+            Layout.leftMargin: Tokens.padding.medium
-+            visible: root.devicesOpen
-+            spacing: Tokens.spacing.small
-+
-+            StyledText {
-+                visible: LocalSend.devices.length === 0
-+                Layout.fillWidth: true
-+                wrapMode: Text.WordWrap
-+                text: LocalSend.scanning ? "Recherche…" : "Aucun appareil trouvé"
-+                color: Colours.palette.m3onSurfaceVariant
-+                font: Tokens.font.body.small
-+            }
-+
-+            Repeater {
-+                model: ScriptModel {
-+                    values: LocalSend.devices
-+                    objectProp: "fingerprint"
-+                }
-+
++                // ---- appareil (menu déroulant)
 +                StyledRect {
-+                    id: dev
-+
-+                    required property var modelData
-+                    readonly property bool isSelected: LocalSend.selected?.fingerprint === modelData.fingerprint
++                    id: devBtn
 +
 +                    Layout.fillWidth: true
-+                    implicitHeight: devRow.implicitHeight + Tokens.padding.medium * 2
++                    implicitHeight: devBtnRow.implicitHeight + Tokens.padding.medium * 2
 +                    radius: Tokens.rounding.large
-+                    color: isSelected ? Colours.palette.m3secondaryContainer : Colours.tPalette.m3surfaceContainer
++                    color: LocalSend.selected ? Colours.palette.m3secondaryContainer : Colours.tPalette.m3surfaceContainer
 +
 +                    StateLayer {
-+                        radius: dev.radius
-+                        onClicked: {
-+                            LocalSend.select(dev.modelData);
-+                            root.devicesOpen = false;
-+                        }
++                        radius: devBtn.radius
++                        color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                        onClicked: root.devicesOpen = !root.devicesOpen
 +                    }
 +
 +                    RowLayout {
-+                        id: devRow
++                        id: devBtnRow
 +
 +                        anchors.fill: parent
 +                        anchors.margins: Tokens.padding.medium
 +                        spacing: Tokens.spacing.medium
 +
 +                        MaterialIcon {
-+                            text: dev.modelData.deviceType === "desktop" ? "computer" : dev.modelData.deviceType === "web" ? "language" : "smartphone"
-+                            color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                            text: !LocalSend.selected ? "devices" : LocalSend.selected.deviceType === "desktop" ? "computer" : "smartphone"
++                            color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurfaceVariant
 +                        }
 +
 +                        ColumnLayout {
@@ -340,354 +192,535 @@
 +
 +                            StyledText {
 +                                Layout.fillWidth: true
-+                                text: dev.modelData.alias
++                                text: LocalSend.selected ? LocalSend.selected.alias : (LocalSend.scanning ? "Recherche des appareils…" : "Aucun appareil")
 +                                elide: Text.ElideRight
-+                                color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                                color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
 +                            }
 +
 +                            StyledText {
 +                                Layout.fillWidth: true
-+                                text: (dev.modelData.deviceModel ? dev.modelData.deviceModel + " · " : "") + dev.modelData.ip
++                                text: LocalSend.selected ? LocalSend.selected.ip : "Ouvre LocalSend sur ton téléphone"
 +                                elide: Text.ElideRight
 +                                font: Tokens.font.body.small
-+                                color: Colours.palette.m3onSurfaceVariant
++                                color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurfaceVariant
 +                            }
-+                        }
-+
-+                        Item {
-+                            readonly property bool trusted: LocalSend.isTrusted(dev.modelData.fingerprint)
-+
-+                            implicitWidth: trustIcon.implicitHeight + Tokens.padding.small * 2
-+                            implicitHeight: implicitWidth
-+
-+                            StateLayer {
-+                                radius: Tokens.rounding.full
-+                                color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
-+                                onClicked: LocalSend.setTrusted(dev.modelData.fingerprint, !parent.trusted)
-+                            }
-+
-+                            MaterialIcon {
-+                                id: trustIcon
-+
-+                                anchors.centerIn: parent
-+                                text: parent.trusted ? "verified_user" : "shield"
-+                                fill: parent.trusted ? 1 : 0
-+                                color: parent.trusted ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
-+                            }
-+                        }
-+                    }
-+                }
-+            }
-+        }
-+
-+        // ---------------------------------------------------------- envoi
-+        StyledRect {
-+            id: dropZone
-+
-+            Layout.fillWidth: true
-+            implicitHeight: 72
-+            radius: Tokens.rounding.large
-+            color: drop.containsDrag ? Colours.palette.m3primaryContainer : Colours.tPalette.m3surfaceContainer
-+            opacity: LocalSend.selected ? 1 : 0.5
-+            border.width: 2
-+            border.color: drop.containsDrag ? Colours.palette.m3primary : Colours.palette.m3outlineVariant
-+
-+            DropArea {
-+                id: drop
-+
-+                anchors.fill: parent
-+                enabled: !!LocalSend.selected && !LocalSend.busy
-+                onDropped: e => {
-+                    if (e.hasUrls)
-+                        LocalSend.sendFiles(e.urls.map(u => u.toString()));
-+                    else if (e.hasText)
-+                        LocalSend.sendText(e.text);
-+                }
-+            }
-+
-+            StateLayer {
-+                radius: dropZone.radius
-+                disabled: !LocalSend.selected || LocalSend.busy
-+                onClicked: LocalSend.pickFiles()
-+            }
-+
-+            ColumnLayout {
-+                anchors.centerIn: parent
-+                spacing: Tokens.spacing.small
-+
-+                MaterialIcon {
-+                    Layout.alignment: Qt.AlignHCenter
-+                    text: drop.containsDrag ? "file_download" : "upload_file"
-+                    fontStyle: Tokens.font.icon.builders.large.build()
-+                    color: drop.containsDrag ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurfaceVariant
-+                }
-+
-+                StyledText {
-+                    Layout.alignment: Qt.AlignHCenter
-+                    text: LocalSend.selected ? "Glisse ou clique" : "Aucun appareil"
-+                    font: Tokens.font.body.small
-+                    color: drop.containsDrag ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurfaceVariant
-+                }
-+            }
-+        }
-+
-+        // Fichiers récents : un clic = envoi direct
-+        StyledText {
-+            visible: LocalSend.recent.length > 0
-+            text: "Récents"
-+            font: Tokens.font.label.large
-+            color: Colours.palette.m3onSurfaceVariant
-+        }
-+
-+        Flickable {
-+            Layout.fillWidth: true
-+            visible: LocalSend.recent.length > 0
-+            implicitHeight: recentRow.implicitHeight
-+            contentWidth: recentRow.implicitWidth
-+            flickableDirection: Flickable.HorizontalFlick
-+            boundsBehavior: Flickable.StopAtBounds
-+            clip: true
-+            opacity: LocalSend.selected && !LocalSend.busy ? 1 : 0.5
-+
-+            Row {
-+                id: recentRow
-+
-+                spacing: Tokens.spacing.small
-+
-+                Repeater {
-+                    model: ScriptModel {
-+                        values: LocalSend.recent
-+                        objectProp: "path"
-+                    }
-+
-+                    StyledRect {
-+                        id: rf
-+
-+                        required property var modelData
-+
-+                        width: 84
-+                        height: 100
-+                        radius: Tokens.rounding.medium
-+                        color: Colours.tPalette.m3surfaceContainer
-+                        clip: true
-+
-+                        Image {
-+                            id: thumb
-+
-+                            visible: rf.modelData.image && status === Image.Ready
-+                            anchors.left: parent.left
-+                            anchors.right: parent.right
-+                            anchors.top: parent.top
-+                            height: 68
-+                            source: rf.modelData.image ? "file://" + rf.modelData.path.split("/").map(encodeURIComponent).join("/") : ""
-+                            sourceSize.width: 168
-+                            sourceSize.height: 136
-+                            fillMode: Image.PreserveAspectCrop
-+                            asynchronous: true
-+                            cache: true
 +                        }
 +
 +                        MaterialIcon {
-+                            visible: !thumb.visible
-+                            anchors.horizontalCenter: parent.horizontalCenter
-+                            y: 34 - height / 2
-+                            text: "description"
-+                            fontStyle: Tokens.font.icon.builders.large.build()
-+                            color: Colours.palette.m3onSurfaceVariant
-+                        }
-+
-+                        StyledText {
-+                            anchors.left: parent.left
-+                            anchors.right: parent.right
-+                            anchors.bottom: parent.bottom
-+                            anchors.margins: Tokens.padding.small
-+                            text: rf.modelData.name
-+                            elide: Text.ElideMiddle
-+                            font: Tokens.font.body.small
-+                            horizontalAlignment: Text.AlignHCenter
-+                        }
-+
-+                        StateLayer {
-+                            radius: rf.radius
-+                            disabled: !LocalSend.selected || LocalSend.busy
-+                            onClicked: LocalSend.sendFiles([rf.modelData.path])
++                            text: root.devicesOpen ? "expand_less" : "expand_more"
++                            color: LocalSend.selected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurfaceVariant
 +                        }
 +                    }
 +                }
-+            }
-+        }
 +
-+        RowLayout {
-+            Layout.fillWidth: true
-+            spacing: Tokens.spacing.small
-+            opacity: LocalSend.selected && !LocalSend.busy ? 1 : 0.5
-+
-+            IconTextButton {
-+                Layout.fillWidth: true
-+                enabled: !!LocalSend.selected && !LocalSend.busy
-+                icon: "content_paste"
-+                text: "Presse-papier"
-+                verticalPadding: Tokens.padding.extraSmall
-+                onClicked: LocalSend.sendClipboard()
-+            }
-+
-+            IconTextButton {
-+                Layout.fillWidth: true
-+                enabled: !!LocalSend.selected && !LocalSend.busy
-+                icon: "folder_open"
-+                text: "Fichiers…"
-+                verticalPadding: Tokens.padding.extraSmall
-+                onClicked: LocalSend.pickFiles()
-+            }
-+        }
-+
-+        Progress {
-+            visible: LocalSend.status !== ""
-+            status: LocalSend.status
-+            text: LocalSend.message
-+            value: LocalSend.progress
-+            icon: LocalSend.status === "done" ? "check_circle" : LocalSend.status === "error" ? "error" : LocalSend.status === "cancelled" ? "cancel" : LocalSend.status === "waiting" ? "hourglass_top" : "upload"
-+            onCancel: LocalSend.cancelSend()
-+        }
-+
-+        // ---------------------------------------------------------- reçus (repliable)
-+        RowLayout {
-+            Layout.fillWidth: true
-+            Layout.topMargin: Tokens.spacing.small
-+            visible: LocalSend.history.length > 0
-+            spacing: Tokens.spacing.small
-+
-+            StyledRect {
-+                id: hisBtn
-+
-+                Layout.fillWidth: true
-+                implicitHeight: hisBtnRow.implicitHeight + Tokens.padding.small * 2
-+                radius: Tokens.rounding.full
-+                color: "transparent"
-+
-+                StateLayer {
-+                    radius: hisBtn.radius
-+                    onClicked: root.historyOpen = !root.historyOpen
-+                }
-+
-+                RowLayout {
-+                    id: hisBtnRow
-+
-+                    anchors.fill: parent
-+                    anchors.margins: Tokens.padding.small
++                ColumnLayout {
++                    Layout.fillWidth: true
++                    Layout.leftMargin: Tokens.padding.medium
++                    visible: root.devicesOpen
 +                    spacing: Tokens.spacing.small
 +
-+                    MaterialIcon {
-+                        text: "inbox"
-+                        color: Colours.palette.m3onSurfaceVariant
-+                    }
-+
 +                    StyledText {
-+                        Layout.fillWidth: true
-+                        text: "Reçus récemment (" + LocalSend.history.length + ")"
-+                        font: Tokens.font.label.large
++                        visible: LocalSend.devices.length === 0
++                        text: LocalSend.scanning ? "Recherche…" : "Aucun appareil trouvé"
 +                        color: Colours.palette.m3onSurfaceVariant
++                        font: Tokens.font.body.small
 +                    }
 +
-+                    MaterialIcon {
-+                        text: root.historyOpen ? "expand_less" : "expand_more"
-+                        color: Colours.palette.m3onSurfaceVariant
++                    Repeater {
++                        model: ScriptModel {
++                            values: LocalSend.devices
++                            objectProp: "fingerprint"
++                        }
++
++                        StyledRect {
++                            id: dev
++
++                            required property var modelData
++                            readonly property bool isSelected: LocalSend.selected?.fingerprint === modelData.fingerprint
++                            readonly property bool trusted: LocalSend.isTrusted(modelData.fingerprint)
++
++                            Layout.fillWidth: true
++                            implicitHeight: devRow.implicitHeight + Tokens.padding.small * 2
++                            radius: Tokens.rounding.medium
++                            color: isSelected ? Colours.palette.m3secondaryContainer : Colours.tPalette.m3surfaceContainer
++
++                            StateLayer {
++                                radius: dev.radius
++                                onClicked: {
++                                    LocalSend.select(dev.modelData);
++                                    root.devicesOpen = false;
++                                }
++                            }
++
++                            RowLayout {
++                                id: devRow
++
++                                anchors.fill: parent
++                                anchors.margins: Tokens.padding.small
++                                anchors.leftMargin: Tokens.padding.medium
++                                spacing: Tokens.spacing.medium
++
++                                MaterialIcon {
++                                    text: dev.modelData.deviceType === "desktop" ? "computer" : dev.modelData.deviceType === "web" ? "language" : "smartphone"
++                                    color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                                }
++
++                                StyledText {
++                                    Layout.fillWidth: true
++                                    text: dev.modelData.alias + (dev.modelData.deviceModel ? "  ·  " + dev.modelData.deviceModel : "")
++                                    elide: Text.ElideRight
++                                    color: dev.isSelected ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                                }
++
++                                SmallIconButton {
++                                    icon: dev.trusted ? "verified_user" : "shield"
++                                    filled: dev.trusted
++                                    iconColour: dev.trusted ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++                                    onClicked: LocalSend.setTrusted(dev.modelData.fingerprint, !dev.trusted)
++                                }
++                            }
++                        }
 +                    }
 +                }
-+            }
 +
-+            IconTextButton {
-+                visible: root.historyOpen
-+                icon: "delete_sweep"
-+                text: "Tout effacer"
-+                type: ButtonBase.Text
-+                verticalPadding: Tokens.padding.extraSmall
-+                onClicked: LocalSend.clearHistory()
-+            }
-+        }
-+
-+        ColumnLayout {
-+            Layout.fillWidth: true
-+            visible: root.historyOpen && LocalSend.history.length > 0
-+            spacing: Tokens.spacing.small
-+
-+            Repeater {
-+                model: ScriptModel {
-+                    values: LocalSend.history
-+                    objectProp: "id"
-+                }
-+
++                // ---- zone de dépôt
 +                StyledRect {
-+                    id: item
-+
-+                    required property var modelData
-+                    readonly property bool isText: modelData.kind === "text"
++                    id: dropZone
 +
 +                    Layout.fillWidth: true
-+                    implicitHeight: itemRow.implicitHeight + Tokens.padding.small * 2
-+                    radius: Tokens.rounding.medium
-+                    color: Colours.tPalette.m3surfaceContainer
++                    implicitHeight: 48
++                    radius: Tokens.rounding.large
++                    color: drop.containsDrag ? Colours.palette.m3primaryContainer : Colours.tPalette.m3surfaceContainer
++                    opacity: LocalSend.selected ? 1 : 0.5
++                    border.width: 2
++                    border.color: drop.containsDrag ? Colours.palette.m3primary : Colours.palette.m3outlineVariant
++
++                    DropArea {
++                        id: drop
++
++                        anchors.fill: parent
++                        enabled: !!LocalSend.selected && !LocalSend.busy
++                        onDropped: e => {
++                            if (e.hasUrls)
++                                LocalSend.sendFiles(e.urls.map(u => u.toString()));
++                            else if (e.hasText)
++                                LocalSend.sendText(e.text);
++                        }
++                    }
 +
 +                    StateLayer {
-+                        radius: item.radius
-+                        onClicked: item.isText ? LocalSend.copyText(item.modelData.text) : LocalSend.openPath(item.modelData.path)
++                        radius: dropZone.radius
++                        disabled: !LocalSend.selected || LocalSend.busy
++                        onClicked: LocalSend.pickFiles()
 +                    }
 +
 +                    RowLayout {
-+                        id: itemRow
-+
-+                        anchors.fill: parent
-+                        anchors.margins: Tokens.padding.small
-+                        anchors.leftMargin: Tokens.padding.medium
++                        anchors.centerIn: parent
 +                        spacing: Tokens.spacing.medium
 +
 +                        MaterialIcon {
-+                            text: item.isText ? "chat" : "description"
-+                            color: Colours.palette.m3primary
++                            text: drop.containsDrag ? "file_download" : "upload_file"
++                            fontStyle: Tokens.font.icon.builders.large.build()
++                            color: drop.containsDrag ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurfaceVariant
 +                        }
 +
-+                        ColumnLayout {
++                        StyledText {
++                            text: LocalSend.selected ? "Glisse ou clique" : "Aucun appareil"
++                            color: drop.containsDrag ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurfaceVariant
++                        }
++                    }
++                }
++
++                // ---- message / lien
++                RowLayout {
++                    Layout.fillWidth: true
++                    spacing: Tokens.spacing.small
++                    opacity: LocalSend.selected && !LocalSend.busy ? 1 : 0.5
++
++                    StyledTextField {
++                        id: msgField
++
++                        Layout.fillWidth: true
++                        enabled: !!LocalSend.selected && !LocalSend.busy
++                        placeholderText: "Message ou lien…"
++                        leadingIcon: "chat"
++                        onAccepted: if (!sendMsg.disabled) sendMsg.clicked()
++                    }
++
++                    IconButton {
++                        id: sendMsg
++
++                        icon: "send"
++                        disabled: !LocalSend.selected || LocalSend.busy || msgField.text.trim() === ""
++                        onClicked: {
++                            LocalSend.sendText(msgField.text);
++                            msgField.text = "";
++                        }
++                    }
++                }
++
++                // ---- récents
++                StyledText {
++                    visible: LocalSend.recent.length > 0
++                    text: "Récents"
++                    font: Tokens.font.label.large
++                    color: Colours.palette.m3onSurfaceVariant
++                }
++
++                GridLayout {
++                    Layout.fillWidth: true
++                    visible: LocalSend.recent.length > 0
++                    columns: 5
++                    rowSpacing: Tokens.spacing.small
++                    columnSpacing: Tokens.spacing.small
++                    opacity: LocalSend.selected && !LocalSend.busy ? 1 : 0.5
++
++                    Repeater {
++                        model: ScriptModel {
++                            values: LocalSend.recent.slice(0, 5)
++                            objectProp: "path"
++                        }
++
++                        StyledRect {
++                            id: rf
++
++                            required property var modelData
++
 +                            Layout.fillWidth: true
-+                            spacing: 0
++                            Layout.preferredHeight: 84
++                            radius: Tokens.rounding.medium
++                            color: Colours.tPalette.m3surfaceContainer
++                            clip: true
 +
-+                            StyledText {
-+                                Layout.fillWidth: true
-+                                text: item.isText ? item.modelData.text : item.modelData.name
-+                                elide: Text.ElideRight
-+                                maximumLineCount: 2
-+                                wrapMode: item.isText ? Text.WordWrap : Text.NoWrap
-+                            }
++                            Image {
++                                id: thumb
 +
-+                            StyledText {
-+                                Layout.fillWidth: true
-+                                text: item.modelData.sender + " · " + Qt.formatTime(item.modelData.time, "HH:mm")
-+                                font: Tokens.font.body.small
-+                                color: Colours.palette.m3onSurfaceVariant
-+                                elide: Text.ElideRight
-+                            }
-+                        }
-+
-+                        Item {
-+                            visible: !item.isText
-+                            implicitWidth: folderIcon.implicitHeight + Tokens.padding.small * 2
-+                            implicitHeight: implicitWidth
-+
-+                            StateLayer {
-+                                radius: Tokens.rounding.full
-+                                onClicked: LocalSend.showInFolder(item.modelData.path)
++                                visible: rf.modelData.image && status === Image.Ready
++                                anchors.left: parent.left
++                                anchors.right: parent.right
++                                anchors.top: parent.top
++                                height: 62
++                                source: rf.modelData.image ? root.fileUrl(rf.modelData.path) : ""
++                                sourceSize.width: 168
++                                sourceSize.height: 124
++                                fillMode: Image.PreserveAspectCrop
++                                asynchronous: true
 +                            }
 +
 +                            MaterialIcon {
-+                                id: folderIcon
++                                visible: !thumb.visible
++                                anchors.horizontalCenter: parent.horizontalCenter
++                                y: 31 - height / 2
++                                text: "description"
++                                fontStyle: Tokens.font.icon.builders.large.build()
++                                color: Colours.palette.m3onSurfaceVariant
++                            }
 +
-+                                anchors.centerIn: parent
-+                                text: "folder"
++                            StyledText {
++                                anchors.left: parent.left
++                                anchors.right: parent.right
++                                anchors.bottom: parent.bottom
++                                anchors.margins: Tokens.padding.small
++                                text: rf.modelData.name
++                                elide: Text.ElideMiddle
++                                font: Tokens.font.body.small
++                                horizontalAlignment: Text.AlignHCenter
++                            }
++
++                            StateLayer {
++                                radius: rf.radius
++                                disabled: !LocalSend.selected || LocalSend.busy
++                                onClicked: LocalSend.sendFiles([rf.modelData.path])
++                            }
++                        }
++                    }
++                }
++
++                // ---- presse-papier / fichiers
++                RowLayout {
++                    Layout.fillWidth: true
++                    spacing: Tokens.spacing.small
++                    opacity: LocalSend.selected && !LocalSend.busy ? 1 : 0.5
++
++                    IconTextButton {
++                        Layout.fillWidth: true
++                        enabled: !!LocalSend.selected && !LocalSend.busy
++                        icon: "content_paste"
++                        text: "Presse-papier"
++                        verticalPadding: Tokens.padding.extraSmall
++                        onClicked: LocalSend.sendClipboard()
++                    }
++
++                    IconTextButton {
++                        Layout.fillWidth: true
++                        enabled: !!LocalSend.selected && !LocalSend.busy
++                        icon: "folder_open"
++                        text: "Fichiers…"
++                        verticalPadding: Tokens.padding.extraSmall
++                        onClicked: LocalSend.pickFiles()
++                    }
++                }
++
++                Progress {
++                    visible: LocalSend.status !== ""
++                    status: LocalSend.status
++                    text: LocalSend.message
++                    value: LocalSend.progress
++                    icon: LocalSend.status === "done" ? "check_circle" : LocalSend.status === "error" ? "error" : LocalSend.status === "cancelled" ? "cancel" : LocalSend.status === "waiting" ? "hourglass_top" : "upload"
++                    onCancel: LocalSend.cancelSend()
++                }
++            }
++
++            // séparateur
++            Rectangle {
++                Layout.fillHeight: true
++                implicitWidth: 1
++                color: Colours.palette.m3outlineVariant
++                opacity: 0.6
++            }
++
++            // ============================================================ RECEVOIR
++            ColumnLayout {
++                Layout.fillWidth: true
++                Layout.alignment: Qt.AlignTop
++                spacing: Tokens.spacing.medium
++
++                RowLayout {
++                    Layout.fillWidth: true
++
++                    SectionTitle {
++                        Layout.fillWidth: true
++                        icon: "download"
++                        text: "Recevoir"
++                    }
++
++                    IconTextButton {
++                        visible: LocalSend.history.length > 0
++                        icon: "delete_sweep"
++                        text: "Effacer"
++                        type: ButtonBase.Text
++                        verticalPadding: Tokens.padding.extraSmall
++                        onClicked: LocalSend.clearHistory()
++                    }
++                }
++
++                // ---- demande entrante
++                StyledRect {
++                    Layout.fillWidth: true
++                    visible: LocalSend.incoming !== null
++                    implicitHeight: incomingCol.implicitHeight + Tokens.padding.large * 2
++                    radius: Tokens.rounding.large
++                    color: Colours.palette.m3primaryContainer
++
++                    ColumnLayout {
++                        id: incomingCol
++
++                        anchors.fill: parent
++                        anchors.margins: Tokens.padding.large
++                        spacing: Tokens.spacing.small
++
++                        StyledText {
++                            Layout.fillWidth: true
++                            text: (LocalSend.incoming?.sender ?? "") + " veut t'envoyer " + (LocalSend.incoming?.files.length === 1 ? "un fichier" : (LocalSend.incoming?.files.length ?? 0) + " fichiers")
++                            color: Colours.palette.m3onPrimaryContainer
++                            font: Tokens.font.title.small
++                            wrapMode: Text.WordWrap
++                        }
++
++                        Repeater {
++                            model: ScriptModel {
++                                values: (LocalSend.incoming?.files ?? []).slice(0, 4)
++                            }
++
++                            StyledText {
++                                required property var modelData
++
++                                Layout.fillWidth: true
++                                text: "• " + modelData.name + "  (" + root.fmtSize(modelData.size) + ")"
++                                color: Colours.palette.m3onPrimaryContainer
++                                font: Tokens.font.body.small
++                                elide: Text.ElideMiddle
 +                            }
 +                        }
 +
-+                        SmallIconButton {
-+                            icon: "close"
-+                            onClicked: LocalSend.removeHistory(item.modelData.id)
++                        StyledText {
++                            visible: (LocalSend.incoming?.files.length ?? 0) > 4
++                            text: "… et " + ((LocalSend.incoming?.files.length ?? 0) - 4) + " autres"
++                            color: Colours.palette.m3onPrimaryContainer
++                            font: Tokens.font.body.small
++                        }
++
++                        RowLayout {
++                            Layout.topMargin: Tokens.spacing.small
++                            spacing: Tokens.spacing.small
++
++                            IconTextButton {
++                                Layout.fillWidth: true
++                                icon: "close"
++                                text: "Refuser"
++                                verticalPadding: Tokens.padding.extraSmall
++                                inactiveColour: Colours.palette.m3surfaceContainer
++                                inactiveOnColour: Colours.palette.m3onSurface
++                                onClicked: LocalSend.reject()
++                            }
++
++                            IconTextButton {
++                                Layout.fillWidth: true
++                                icon: "check"
++                                text: "Accepter"
++                                verticalPadding: Tokens.padding.extraSmall
++                                inactiveColour: Colours.palette.m3primary
++                                inactiveOnColour: Colours.palette.m3onPrimary
++                                onClicked: LocalSend.accept()
++                            }
++                        }
++
++                        IconTextButton {
++                            Layout.fillWidth: true
++                            visible: !!LocalSend.incoming?.fingerprint
++                            icon: "verified_user"
++                            text: "Toujours accepter de cet appareil"
++                            type: ButtonBase.Text
++                            verticalPadding: Tokens.padding.extraSmall
++                            inactiveOnColour: Colours.palette.m3onPrimaryContainer
++                            onClicked: LocalSend.acceptAndTrust()
++                        }
++                    }
++                }
++
++                Progress {
++                    visible: LocalSend.recvStatus !== ""
++                    status: LocalSend.recvStatus
++                    text: LocalSend.recvMessage
++                    value: LocalSend.recvProgress
++                    icon: LocalSend.recvStatus === "done" ? "download_done" : LocalSend.recvStatus === "error" ? "error" : LocalSend.recvStatus === "cancelled" ? "cancel" : "download"
++                    onCancel: LocalSend.cancelReceive()
++                }
++
++                // ---- rien reçu
++                ColumnLayout {
++                    Layout.fillWidth: true
++                    Layout.topMargin: Tokens.spacing.large
++                    visible: LocalSend.history.length === 0 && LocalSend.incoming === null && LocalSend.recvStatus === ""
++                    spacing: Tokens.spacing.small
++
++                    MaterialIcon {
++                        Layout.alignment: Qt.AlignHCenter
++                        text: "inbox"
++                        fontStyle: Tokens.font.icon.builders.extraLarge.build()
++                        color: Colours.palette.m3outline
++                    }
++
++                    StyledText {
++                        Layout.alignment: Qt.AlignHCenter
++                        text: "Rien reçu pour l'instant"
++                        color: Colours.palette.m3outline
++                    }
++                }
++
++                // ---- historique
++                Repeater {
++                    model: ScriptModel {
++                        values: LocalSend.history.slice(0, 5)
++                        objectProp: "id"
++                    }
++
++                    StyledRect {
++                        id: item
++
++                        required property var modelData
++                        readonly property bool isText: modelData.kind === "text"
++                        readonly property bool isImg: !isText && root.isImage(modelData.name)
++
++                        Layout.fillWidth: true
++                        implicitHeight: itemRow.implicitHeight + Tokens.padding.small * 2
++                        radius: Tokens.rounding.medium
++                        color: Colours.tPalette.m3surfaceContainer
++
++                        StateLayer {
++                            radius: item.radius
++                            onClicked: item.isText ? LocalSend.copyText(item.modelData.text) : LocalSend.openPath(item.modelData.path)
++                        }
++
++                        RowLayout {
++                            id: itemRow
++
++                            anchors.fill: parent
++                            anchors.margins: Tokens.padding.small
++                            spacing: Tokens.spacing.medium
++
++                            StyledRect {
++                                implicitWidth: 40
++                                implicitHeight: 40
++                                radius: Tokens.rounding.small
++                                color: Colours.tPalette.m3surfaceContainerHigh
++
++                                MaterialIcon {
++                                    anchors.centerIn: parent
++                                    visible: !(thumbLoader.item?.ready ?? false)
++                                    text: item.isText ? "chat" : "description"
++                                    color: Colours.palette.m3primary
++                                }
++
++                                // Coins arrondis seulement pour les vraies vignettes : ce découpage
++                                // demande un rendu à part, inutile pour une simple icône
++                                Loader {
++                                    id: thumbLoader
++
++                                    anchors.fill: parent
++                                    active: item.isImg
++                                    sourceComponent: StyledClippingRect {
++                                        readonly property bool ready: hThumb.status === Image.Ready
++
++                                        radius: Tokens.rounding.small
++                                        color: "transparent"
++                                        visible: ready
++
++                                        Image {
++                                            id: hThumb
++
++                                            anchors.fill: parent
++                                            source: root.fileUrl(item.modelData.path)
++                                            sourceSize.width: 80
++                                            sourceSize.height: 80
++                                            fillMode: Image.PreserveAspectCrop
++                                            asynchronous: true
++                                        }
++                                    }
++                                }
++                            }
++
++                            ColumnLayout {
++                                Layout.fillWidth: true
++                                spacing: 0
++
++                                StyledText {
++                                    Layout.fillWidth: true
++                                    text: item.isText ? item.modelData.text : item.modelData.name
++                                    elide: Text.ElideRight
++                                    maximumLineCount: 2
++                                    wrapMode: item.isText ? Text.WordWrap : Text.NoWrap
++                                }
++
++                                StyledText {
++                                    Layout.fillWidth: true
++                                    text: item.modelData.sender + " · " + Qt.formatTime(item.modelData.time, "HH:mm")
++                                    font: Tokens.font.body.small
++                                    color: Colours.palette.m3onSurfaceVariant
++                                    elide: Text.ElideRight
++                                }
++                            }
++
++                            SmallIconButton {
++                                visible: !item.isText
++                                icon: "folder"
++                                onClicked: LocalSend.showInFolder(item.modelData.path)
++                            }
++
++                            SmallIconButton {
++                                icon: "close"
++                                onClicked: LocalSend.removeHistory(item.modelData.id)
++                            }
 +                        }
 +                    }
 +                }
@@ -695,8 +728,29 @@
 +        }
 +    }
 +
-+    component SmallIconButton: Item {
++    component SectionTitle: RowLayout {
 +        property string icon
++        property string text
++
++        spacing: Tokens.spacing.small
++
++        MaterialIcon {
++            text: parent.icon
++            color: Colours.palette.m3primary
++        }
++
++        StyledText {
++            text: parent.text
++            font: Tokens.font.title.small
++        }
++    }
++
++    component SmallIconButton: Item {
++        id: sib
++
++        property string icon
++        property bool filled
++        property color iconColour: Colours.palette.m3onSurface
 +        signal clicked
 +
 +        implicitWidth: sibIcon.implicitHeight + Tokens.padding.small * 2
@@ -704,14 +758,16 @@
 +
 +        StateLayer {
 +            radius: Tokens.rounding.full
-+            onClicked: parent.clicked()
++            onClicked: sib.clicked()
 +        }
 +
 +        MaterialIcon {
 +            id: sibIcon
 +
 +            anchors.centerIn: parent
-+            text: parent.icon
++            text: sib.icon
++            fill: sib.filled ? 1 : 0
++            color: sib.iconColour
 +        }
 +    }
 +
@@ -766,7 +822,7 @@
 +}
 --- a/services/LocalSend.qml
 +++ b/services/LocalSend.qml
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,327 @@
 +pragma Singleton
 +
 +import QtQuick
@@ -784,6 +840,9 @@
 +
 +    property bool ready: false
 +    property string fatal: ""
++    // Délai avant de relancer le service après un arrêt : double à chaque échec
++    // (port occupé par l'appli LocalSend…), jusqu'à 10 min
++    property int restartDelay: 5000
 +    property var trusted: []        // empreintes des appareils de confiance
 +
 +    property var devices: []
@@ -888,11 +947,16 @@
 +    }
 +
 +    function showInFolder(path: string): void {
-+        Quickshell.execDetached(["dbus-send", "--session", "--dest=org.freedesktop.FileManager1", "--type=method_call", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems", "array:string:file://" + path, "string:"]);
++        const uri = "file://" + path.split("/").map(encodeURIComponent).join("/");
++        Quickshell.execDetached(["dbus-send", "--session", "--dest=org.freedesktop.FileManager1", "--type=method_call", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems", "array:string:" + uri, "string:"]);
++    }
++
++    function openDownloads(): void {
++        Quickshell.execDetached(["sh", "-c", "xdg-open \"$(xdg-user-dir DOWNLOAD)\""]);
 +    }
 +
 +    function copyText(text: string): void {
-+        Quickshell.execDetached(["wl-copy", text]);
++        Quickshell.execDetached(["wl-copy", "--", text]);
 +    }
 +
 +    property int historySeq: 0
@@ -949,6 +1013,7 @@
 +        case "ready":
 +            ready = true;
 +            fatal = "";
++            restartDelay = 5000;
 +            break;
 +        case "fatal":
 +            fatal = ev.message;
@@ -1001,7 +1066,6 @@
 +            break;
 +        case "message":
 +            addHistory({ kind: "text", text: ev.text, sender: ev.sender });
-+            reveal();
 +            break;
 +        }
 +    }
@@ -1022,6 +1086,8 @@
 +            root.ready = false;
 +            root.scanning = false;
 +            root.busy = false;
++            restartTimer.interval = root.restartDelay;
++            root.restartDelay = Math.min(root.restartDelay * 2, 600000);
 +            restartTimer.restart();
 +        }
 +    }
@@ -1029,7 +1095,6 @@
 +    Timer {
 +        id: restartTimer
 +
-+        interval: 5000
 +        onTriggered: root.start()
 +    }
 +

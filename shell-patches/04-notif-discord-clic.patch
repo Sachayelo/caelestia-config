@@ -1,6 +1,6 @@
 --- a/modules/notifications/Notification.qml
 +++ b/modules/notifications/Notification.qml
-@@ -81,6 +81,16 @@
+@@ -81,6 +81,23 @@
              }
          }
          onClicked: event => {
@@ -10,6 +10,13 @@
 +                (acts.find(a => a.identifier === "default") ?? acts[0])?.invoke();
 +                if (Hypr.activeToplevel?.workspace?.name !== "special:communication")
 +                    Hypr.dispatch(Hypr.usingLua ? `hl.dsp.focus({ workspace = "special:communication" })` : "togglespecialworkspace communication");
++                root.modelData.popup = false;
++                return;
++            }
++
++            // LocalSend : ouvre l'onglet Partage du dashboard
++            if (event.button === Qt.LeftButton && root.modelData.appName === "LocalSend") {
++                LocalSend.reveal();
 +                root.modelData.popup = false;
 +                return;
 +            }

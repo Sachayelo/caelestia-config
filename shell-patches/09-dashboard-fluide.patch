@@ -1,0 +1,346 @@
+--- a/modules/dashboard/Content.qml
++++ b/modules/dashboard/Content.qml
+@@ -9,6 +9,7 @@
+ import Caelestia.I18n
+ import qs.components
+ import qs.components.filedialog
++import "TabSizes.js" as TabSizes
+ 
+ Item {
+     id: root
+@@ -112,9 +113,122 @@
+             implicitWidth: currentItem?.implicitWidth ?? 0
+             implicitHeight: currentItem?.implicitHeight ?? 0
+ 
+-            contentX: currentItem?.x ?? 0
+             contentWidth: row.implicitWidth
+             contentHeight: row.implicitHeight
++            // Hors geste, des marges larges empêchent la vue de recadrer d'elle-même la position
++            // quand sa largeur ou la disposition change (sinon l'onglet affiché se décale) ;
++            // pendant un geste, bords serrés pour garder l'effet élastique aux extrémités
++            leftMargin: moving ? 0 : width
++            rightMargin: moving ? 0 : width
++
++            // Onglet qui doit rester immobile à l'écran quand la disposition change
++            property Item anchorPane: null
++            // Vrai dès qu'un onglet est affiché : les suivants se construisent en arrière-plan
++            property bool shown: false
++            // Onglets qui supportent la construction en arrière-plan. Vérifié élément par élément :
++            // dans les autres, Qt laisse alors certains Row/Loader à une taille nulle (éléments
++            // manquants), ils sont donc construits directement
++            readonly property list<Component> asyncTabs: [weatherComponent, localSendComponent]
++
++            // Place côte à côte les onglets présents (les autres ne prennent aucune place),
++            // sans faire bouger celui qui est à l'écran
++            function relayout(): void {
++                const a = anchorPane;
++                const offset = a ? contentX - a.x : 0;
++                let x = 0;
++                let h = 0;
++                for (let i = 0; i < repeater.count; i++) {
++                    const p = repeater.itemAt(i);
++                    if (!p)
++                        continue;
++                    p.x = x;
++                    if (p.implicitWidth > 0) {
++                        x += p.implicitWidth + 5;
++                        h = Math.max(h, p.implicitHeight);
++                    }
++                }
++                row.implicitWidth = Math.max(0, x - 5);
++                row.implicitHeight = h;
++                if (a && Math.abs(contentX - (a.x + offset)) > 0.01) {
++                    const sliding = slide.running;
++                    slide.stop();
++                    contentX = a.x + offset;
++                    if (sliding)
++                        slideTo(repeater.itemAt(currentIndex));
++                }
++            }
++
++            // Retire de la disposition tous les onglets sauf ceux indiqués
++            function keepOnly(indices: var): void {
++                for (let i = 0; i < repeater.count; i++)
++                    if (!indices.includes(i))
++                        repeater.itemAt(i)?.park();
++            }
++
++            // Un seul glissement direct vers l'onglet, sans traverser (ni construire) ceux d'entre-deux
++            function slideTo(p: Item): void {
++                slide.stop();
++                if (!p)
++                    return;
++                anchorPane = p;
++                if (Math.abs(contentX - p.x) < 0.5) {
++                    contentX = p.x;
++                    settle();
++                } else {
++                    slide.from = contentX;
++                    slide.to = p.x;
++                    slide.start();
++                }
++            }
++
++            // Fin du mouvement : l'onglet affiché, plus la place de ses voisins pour pouvoir
++            // les tirer au pavé tactile ; les autres onglets construits seront libérés
++            function settle(): void {
++                const p = repeater.itemAt(currentIndex);
++                p?.remember();
++                keepOnly([currentIndex - 1, currentIndex, currentIndex + 1]);
++                repeater.itemAt(currentIndex - 1)?.reserve(p);
++                repeater.itemAt(currentIndex + 1)?.reserve(p);
++                for (let i = 0; i < repeater.count; i++)
++                    if (i !== currentIndex)
++                        repeater.itemAt(i)?.idle();
++            }
++
++            function init(): void {
++                slide.stop();
++                const p = repeater.itemAt(currentIndex);
++                anchorPane = p;
++                p?.build(null);
++                relayout();
++                contentX = p?.x ?? 0;
++                settle();
++            }
++
++            Component.onCompleted: init()
++
++            onCurrentIndexChanged: {
++                const target = repeater.itemAt(currentIndex);
++                if (moving) {
++                    // tiré au pavé tactile : le voisin est déjà en place
++                    target?.build(anchorPane);
++                    anchorPane = target;
++                } else {
++                    // seuls l'onglet quitté et l'onglet visé restent côte à côte pendant le glissement
++                    keepOnly(anchorPane ? [anchorPane.index, currentIndex] : [currentIndex]);
++                    target?.build(anchorPane);
++                    slideTo(target);
++                }
++            }
++
++            onMovementStarted: {
++                slide.stop();
++                const p = repeater.itemAt(currentIndex);
++                anchorPane = p;
++                repeater.itemAt(currentIndex - 1)?.build(p);
++                repeater.itemAt(currentIndex + 1)?.build(p);
++            }
++
++            onMovementEnded: slideTo(repeater.itemAt(currentIndex))
+ 
+             onContentXChanged: {
+                 if (!moving || !currentItem)
+@@ -136,11 +250,20 @@
+                     root.screenState.dashboardTab = Math.min(root.screenState.dashboardTab + 1, tabs.count - 1);
+                 else if (x < -currentItem.implicitWidth / 10)
+                     root.screenState.dashboardTab = Math.max(root.screenState.dashboardTab - 1, 0);
+-                else
+-                    contentX = Qt.binding(() => currentItem?.x ?? 0);
++                // glisse tout de suite vers l'onglet retenu, sans attendre la fin de l'élan
++                cancelFlick();
++                slideTo(repeater.itemAt(currentIndex));
+             }
+ 
+-            RowLayout {
++            Anim {
++                id: slide
++
++                target: view
++                property: "contentX"
++                onFinished: view.settle()
++            }
++
++            Item {
+                 id: row
+ 
+                 Repeater {
+@@ -150,23 +273,131 @@
+                         values: root.dashboardTabs
+                     }
+ 
+-                    delegate: Loader {
+-                        id: paneLoader
++                    onCountChanged: Qt.callLater(view.init)
++
++                    // Un onglet n'est construit que quand on va dessus (ou qu'on commence à le tirer).
++                    // Hormis le premier, il se construit en arrière-plan sans bloquer l'animation,
++                    // dans une place réservée à sa taille, puis apparaît en fondu.
++                    delegate: Item {
++                        id: pane
+ 
+                         required property int index
+                         required property var modelData
+ 
+-                        Layout.alignment: Qt.AlignTop
+-
+-                        sourceComponent: modelData.component
+-
+-                        Component.onCompleted: active = Qt.binding(() => {
+-                            if (index === view.currentIndex)
+-                                return true;
+-                            const vx = Math.floor(view.visibleArea.xPosition * view.contentWidth);
+-                            const vex = Math.floor(vx + view.visibleArea.widthRatio * view.contentWidth);
+-                            return (vx >= x && vx <= x + implicitWidth) || (vex >= x && vex <= x + implicitWidth);
+-                        })
++                        // dans la disposition (avec sa place) ou rangé (invisible, sans place)
++                        property bool shown
++                        // construit en arrière-plan, taille pas encore confirmée : reste caché
++                        property bool checking
++                        property real placeholderWidth
++                        property real placeholderHeight
++
++                        // Réserve la place de l'onglet (taille déjà vue, sinon celle de ref) sans le construire
++                        function reserve(ref: Item): void {
++                            releaseTimer.stop();
++                            if (shown)
++                                return;
++                            const s = TabSizes.get(modelData.text);
++                            placeholderWidth = s ? s.w : ref ? ref.implicitWidth : 0;
++                            placeholderHeight = s ? s.h : ref ? ref.implicitHeight : 0;
++                            shown = true;
++                        }
++
++                        // Construit l'onglet : directement s'il est le premier affiché ou jamais vu
++                        // dans cette session, sinon en arrière-plan sans bloquer l'animation
++                        function build(ref: Item): void {
++                            reserve(ref);
++                            if (loader.active)
++                                return;
++                            loader.asynchronous = view.shown && view.asyncTabs.includes(modelData.component) && TabSizes.canAsync(modelData.text);
++                            loader.active = true;
++                        }
++
++                        function park(): void {
++                            shown = false;
++                            idle();
++                        }
++
++                        // Un onglet quitté reste prêt 30 s (retour instantané), puis il est libéré :
++                        // ses minuteurs et services (visualiseur audio, graphiques…) s'arrêtent
++                        function idle(): void {
++                            if (loader.active && !releaseTimer.running)
++                                releaseTimer.start();
++                        }
++
++                        visible: shown
++                        implicitWidth: !shown ? 0 : loader.item && !checking ? loader.item.implicitWidth : placeholderWidth
++                        implicitHeight: !shown ? 0 : loader.item && !checking ? loader.item.implicitHeight : placeholderHeight
++
++                        // Retient la taille de l'onglet affiché, une fois posé (pas pendant sa construction)
++                        function remember(): void {
++                            if (loader.item && shown && !checking && index === view.currentIndex && !slide.running && !view.moving)
++                                TabSizes.set(modelData.text, implicitWidth, implicitHeight);
++                        }
++
++                        onImplicitWidthChanged: {
++                            remember();
++                            view.relayout();
++                        }
++                        onImplicitHeightChanged: {
++                            remember();
++                            view.relayout();
++                        }
++
++                        Timer {
++                            id: releaseTimer
++
++                            interval: 30000
++                            onTriggered: {
++                                if (pane.index === view.currentIndex)
++                                    return;
++                                if (loader.item) {
++                                    pane.placeholderWidth = loader.item.implicitWidth;
++                                    pane.placeholderHeight = loader.item.implicitHeight;
++                                }
++                                loader.active = false;
++                            }
++                        }
++
++                        // Laisse la mise en page de l'onglet se poser avant de vérifier sa taille
++                        Timer {
++                            id: checkTimer
++
++                            interval: 50
++                            onTriggered: {
++                                if (!loader.item)
++                                    return;
++                                if (!TabSizes.check(pane.modelData.text, loader.item.implicitWidth, loader.item.implicitHeight)) {
++                                    // taille fausse : reconstruit directement
++                                    loader.active = false;
++                                    loader.asynchronous = false;
++                                    loader.active = true;
++                                }
++                                pane.checking = false;
++                            }
++                        }
++
++                        Loader {
++                            id: loader
++
++                            active: false
++                            sourceComponent: pane.modelData.component
++                            opacity: status === Loader.Ready && !pane.checking ? 1 : 0
++                            onLoaded: {
++                                view.shown = true;
++                                if (asynchronous) {
++                                    pane.checking = true;
++                                    checkTimer.restart();
++                                }
++                            }
++
++                            Behavior on opacity {
++                                enabled: loader.asynchronous
++
++                                Anim {
++                                    type: Anim.DefaultEffects
++                                }
++                            }
++                        }
+                     }
+                 }
+             }
+@@ -218,9 +449,6 @@
+                 CoursTab {}
+             }
+ 
+-            Behavior on contentX {
+-                Anim {}
+-            }
+         }
+     }
+ 
+--- a/modules/dashboard/TabSizes.js
++++ b/modules/dashboard/TabSizes.js
+@@ -0,0 +1,30 @@
++.pragma library
++// Taille de chaque onglet du dashboard, retenue pour toute la session du shell : un onglet
++// déjà vu peut ensuite se construire en arrière-plan pendant que le dashboard s'anime,
++// avec sa place réservée d'avance.
++var sizes = {};
++// Onglets dont la mise en page ne supporte pas la construction en arrière-plan (taille fausse)
++var syncOnly = {};
++
++function get(key) {
++    return sizes[key] || null;
++}
++
++function set(key, w, h) {
++    if (w > 0 && h > 0)
++        sizes[key] = { w: w, h: h };
++}
++
++function canAsync(key) {
++    return !!sizes[key] && !syncOnly[key];
++}
++
++// Vrai si la taille obtenue en arrière-plan est celle déjà connue ; sinon l'onglet est
++// marqué pour être construit directement à l'avenir
++function check(key, w, h) {
++    const s = sizes[key];
++    if (s && Math.abs(s.w - w) <= 2 && Math.abs(s.h - h) <= 2)
++        return true;
++    syncOnly[key] = true;
++    return false;
++}

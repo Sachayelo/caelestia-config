@@ -64,6 +64,7 @@ lier "$REPO/bin/caelestia-boot-lock"  "$HOME/.local/bin/caelestia-boot-lock"
 
 lier "$REPO/bin/caelestia-shell-patch" "$HOME/.local/bin/caelestia-shell-patch"
 lier "$REPO/bin/localsend-widget"      "$HOME/.local/bin/localsend-widget"
+lier "$REPO/bin/myges"                 "$HOME/.local/bin/myges"
 
 # --- 2b. Patches du shell (shell-patches/) -------------------------------
 # Le hook pacman réapplique les patches à chaque mise à jour de caelestia-shell.

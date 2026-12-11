@@ -71,3 +71,39 @@ copie actuelle est conservée et pacman affiche l'erreur.
 Ajouter une modif : modifier le fichier dans `~/.config/quickshell/caelestia`, puis
 `diff -u /etc/xdg/quickshell/caelestia/<fichier> ~/.config/quickshell/caelestia/<fichier>`
 (en-têtes `a/<fichier>` / `b/<fichier>`) dans un nouveau `shell-patches/NN-nom.patch`.
+
+## Onglet « Cours » (MyGES)
+
+Patch `08-dashboard-cours-myges.patch` + `bin/myges`. Super+O ouvre le dashboard sur l'onglet.
+Vues Jour / Semaine / Mois / Notes, prochain cours, examens à venir, filtre, fiche détaillée.
+Première ouverture : formulaire de connexion ; le mot de passe va dans le trousseau
+(`secret-tool`, service `myges`), l'identifiant dans `~/.config/myges.json`, le cache dans
+`~/.cache/myges/` (15 min). API non officielle de l'appli mobile (`api.kordis.fr`).
+Le shell garde l'emploi du temps en mémoire (`services/MyGES.qml`) : l'onglet s'affiche tout
+de suite, et une notification rappelle chaque cours 10 min avant. Le script n'est lancé qu'à
+l'ouverture de l'onglet et une fois par heure ; en arrière-plan (`--background`), il n'ouvre
+jamais de fenêtre de déverrouillage du trousseau.
+
+## Dashboard fluide (patch 09)
+
+`09-dashboard-fluide.patch` réécrit le défilement entre onglets du dashboard : un onglet n'est
+construit que quand on va dessus (avant, aller du 1er au 7e construisait les 5 d'entre-deux
+pendant l'animation, et l'ouverture construisait les 7). Un onglet quitté reste prêt 30 s puis
+est libéré (ses minuteurs et services s'arrêtent). Partage et Météo se construisent en
+arrière-plan pendant l'animation ; les autres directement (Qt 6.12 casse certains `Row`/`Loader`
+construits en arrière-plan : vérifié élément par élément). Les onglets Claude et Cours lisent leurs
+données dans des services (`ClaudeStats`, `MyGES`) qui les gardent entre deux ouvertures.
+
+## Partage (LocalSend) : sécurité
+
+`bin/localsend-widget` écoute sur le réseau local (port 53317). Protections : poignée de main TLS
+hors de la boucle d'acceptation (un client muet ne bloque plus rien), 32 connexions max, corps
+JSON limités, fichier coupé et supprimé s'il dépasse la taille annoncée, jeton à usage unique,
+jamais d'écrasement d'un fichier existant, place disque vérifiée, une minute de blocage après
+un refus, messages limités, texte des notifications échappé (le shell les affiche en Markdown),
+empreinte du destinataire vérifiée à l'envoi (un appareil qui usurpe un nom est bloqué), clé
+privée passée à OpenSSL en mémoire (`memfd`), jamais écrite sur disque.
+Limite connue : l'acceptation automatique des appareils de confiance vérifie l'empreinte en
+se reconnectant à l'appareil ; sur un réseau hostile, quelqu'un pourrait relayer cette
+vérification vers le vrai téléphone et déposer des fichiers sans demande. Sur un Wi-Fi public,
+mieux vaut retirer la confiance (ou couper le partage).

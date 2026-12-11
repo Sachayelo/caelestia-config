@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Client MyGES (API Kordis/Skolae, celle de l'appli mobile) pour l'onglet « Cours »
+du dashboard Caelestia (patch shell 08).
+
+  myges login             lit « identifiant\\nmot de passe » sur stdin, vérifie, range
+                          le mot de passe dans le trousseau (secret-tool)
+  myges logout            oublie identifiants + caches
+  myges agenda FROM TO    cours entre deux dates (AAAA-MM-JJ, TO inclus) -> JSON
+  myges grades            notes de l'année en cours -> JSON
+  myges status            {"configured": bool, "user": ...} (sans toucher au trousseau)
+
+  --force       ignore le cache
+  --background  appel automatique du shell : si le jeton a expiré et que le trousseau
+                est verrouillé, renvoie les données en cache au lieu d'ouvrir une
+                fenêtre de déverrouillage
+
+Sortie toujours en JSON sur stdout. En cas d'échec réseau, on renvoie la dernière
+réponse connue avec "stale": true. Le mot de passe ne touche jamais le disque :
+uniquement le trousseau (gnome-keyring). Le jeton est mis en cache dans
+~/.cache/myges/ (0600). Les rappels avant les cours sont faits par le shell
+(services/MyGES.qml).
+"""
+import base64
+import datetime as dt
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+AUTH_URL = "https://authentication.kordis.fr/oauth/authorize?response_type=token&client_id=skolae-app"
+API = "https://api.kordis.fr"
+CACHE = os.path.expanduser("~/.cache/myges")
+CONF = os.path.expanduser("~/.config/myges.json")  # identifiant seul (pas le mot de passe)
+AGENDA_TTL = 15 * 60
+GRADES_TTL = 60 * 60
+UA = "MyGES-Caelestia/1.0"
+
+os.makedirs(CACHE, mode=0o700, exist_ok=True)
+os.umask(0o077)
+
+
+class AuthError(Exception):
+    pass
+
+
+def out(obj):
+    json.dump(obj, sys.stdout, ensure_ascii=False, separators=(",", ":"))
+    sys.stdout.write("\n")
+
+
+# ------------------------------------------------------------------ identifiants
+def get_user():
+    try:
+        with open(CONF) as f:
+            return json.load(f).get("user")
+    except (OSError, ValueError):
+        return None
+
+
+def get_password(user):
+    r = subprocess.run(["secret-tool", "lookup", "service", "myges", "username", user],
+                       capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 and r.stdout else None
+
+
+def keyring_unlocked():
+    """Vrai si le trousseau par défaut est ouvert : le lire ne demandera pas de mot de passe."""
+    try:
+        r = subprocess.run(["busctl", "--user", "get-property", "org.freedesktop.secrets",
+                            "/org/freedesktop/secrets/aliases/default",
+                            "org.freedesktop.Secret.Collection", "Locked"],
+                           capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "b false"
+
+
+def store_password(user, pwd):
+    r = subprocess.run(["secret-tool", "store", "--label=MyGES (" + user + ")",
+                        "service", "myges", "username", user],
+                       input=pwd, text=True, capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError("trousseau indisponible : " + (r.stderr.strip() or "secret-tool a échoué"))
+
+
+# ------------------------------------------------------------------ jeton
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def fetch_token(user, pwd):
+    basic = base64.b64encode(f"{user}:{pwd}".encode()).decode()
+    req = urllib.request.Request(AUTH_URL, headers={"Authorization": "Basic " + basic, "User-Agent": UA})
+    opener = urllib.request.build_opener(NoRedirect)
+    try:
+        opener.open(req, timeout=15)
+        raise AuthError("réponse inattendue du serveur d'authentification")
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise AuthError("identifiant ou mot de passe incorrect")
+        if e.code >= 400:
+            # panne ou surcharge du serveur : pas une raison de déconnecter
+            raise RuntimeError(f"serveur d'authentification indisponible (HTTP {e.code})")
+        loc = e.headers.get("Location", "")
+        frag = urllib.parse.parse_qs(urllib.parse.urlparse(loc).fragment)
+        if "access_token" not in frag:
+            raise AuthError(f"authentification refusée (HTTP {e.code})")
+        ttl = int(frag.get("expires_in", ["86400"])[0])
+        return frag["access_token"][0], time.time() + ttl - 300
+
+
+def token(force=False):
+    path = os.path.join(CACHE, "token.json")
+    if not force:
+        try:
+            with open(path) as f:
+                t = json.load(f)
+            if t["exp"] > time.time():
+                return t["tok"]
+        except (OSError, ValueError, KeyError):
+            pass
+    user = get_user()
+    if not user:
+        raise AuthError("non connecté")
+    if "--background" in sys.argv and not keyring_unlocked():
+        raise RuntimeError("trousseau verrouillé : ouvre l'onglet Cours pour actualiser")
+    pwd = get_password(user)
+    if not pwd:
+        raise AuthError("non connecté")
+    tok, exp = fetch_token(user, pwd)
+    with open(path, "w") as f:
+        json.dump({"tok": tok, "exp": exp}, f)
+    return tok
+
+
+def api(path):
+    for attempt in (0, 1):
+        req = urllib.request.Request(API + path, headers={
+            "Authorization": "bearer " + token(force=attempt == 1), "User-Agent": UA})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.load(r)
+            return data.get("result", data) if isinstance(data, dict) else data
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and attempt == 0:
+                continue  # jeton expiré côté serveur : on en redemande un
+            raise
+
+
+# ------------------------------------------------------------------ cache
+def cached(key, ttl, fn):
+    path = os.path.join(CACHE, key + ".json")
+    old = None
+    try:
+        with open(path) as f:
+            old = json.load(f)
+        if time.time() - old["fetched"] < ttl and "--force" not in sys.argv:
+            return old
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        res = {"fetched": time.time(), "data": fn()}
+    except AuthError as e:
+        return {"error": str(e), "auth": True}
+    except Exception as e:  # réseau, serveur…
+        if old:
+            old["stale"] = True
+            old["error"] = str(e)
+            return old
+        return {"error": f"MyGES injoignable ({e})"}
+    with open(path, "w") as f:
+        json.dump(res, f, ensure_ascii=False)
+    return res
+
+
+# ------------------------------------------------------------------ normalisation
+def ms(d):
+    return int(dt.datetime.combine(d, dt.time()).timestamp() * 1000)
+
+
+def clean(s):
+    return " ".join(str(s).split()) if s else ""
+
+
+def norm_event(e):
+    disc = e.get("discipline") or {}
+    rooms = e.get("rooms") or []
+    name = clean(e.get("name")) or clean(disc.get("name")) or "Cours"
+    typ = clean(e.get("type"))
+    low = (typ + " " + name).lower()
+    kind = ("exam" if any(w in low for w in ("examen", "partiel", "soutenance", "contrôle", "controle", "évaluation", "evaluation", "rattrapage", "qcm", "oral"))
+            else "event" if any(w in low for w in ("conférence", "conference", "réunion", "reunion", "forum", "séminaire", "seminaire", "journée", "journee"))
+            else "course")
+    modality = clean(e.get("modality"))
+    return {
+        "id": str(e.get("reservation_id") or hashlib.md5(f"{name}{e.get('start_date')}".encode()).hexdigest()),
+        "name": name,
+        "subject": clean(disc.get("name")) or name,
+        "type": typ or "Cours",
+        "kind": kind,
+        "start": int(e.get("start_date", 0)) // 1000,
+        "end": int(e.get("end_date", 0)) // 1000,
+        "teacher": clean(e.get("teacher") or disc.get("teacher")),
+        "rooms": [clean(r.get("name")) for r in rooms if r.get("name")],
+        "campus": next((clean(r.get("campus")) for r in rooms if r.get("campus")), ""),
+        "floor": next((clean(r.get("floor")) for r in rooms if r.get("floor")), ""),
+        "remote": "distan" in modality.lower() or "online" in modality.lower(),
+        "modality": modality,
+        "group": clean(disc.get("student_group_name") or e.get("promotion")),
+        "comment": clean(e.get("comment")),
+        "ects": disc.get("ects"),
+        "coef": disc.get("coef"),
+    }
+
+
+def agenda(a, b):
+    d0 = dt.date.fromisoformat(a)
+    d1 = dt.date.fromisoformat(b) + dt.timedelta(days=1)
+
+    def fetch():
+        raw = api(f"/me/agenda?start={ms(d0)}&end={ms(d1)}") or []
+        evs = [norm_event(e) for e in raw if e.get("start_date")]
+        evs.sort(key=lambda e: (e["start"], e["name"]))
+        return evs
+
+    # passé : cache long (ne bouge plus) ; futur : 15 min
+    ttl = 7 * 86400 if d1 <= dt.date.today() else AGENDA_TTL
+    res = cached(f"agenda-{a}-{b}", ttl, fetch)
+    # les cours finissent à 19 h au plus tard : ce qui commence après (sport,
+    # conférences du soir, type « Autre ») est facultatif, on le masque
+    if res.get("data"):
+        res["data"] = [e for e in res["data"] if time.localtime(e["start"]).tm_hour < 19]
+    return res
+
+
+def num(v):
+    try:
+        return float(str(v).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+
+
+def cmd_grades():
+    def fetch():
+        years = api("/me/years") or []
+        year = max(int(y) for y in years) if years else dt.date.today().year - (dt.date.today().month < 9)
+        raw = api(f"/me/{year}/grades") or []
+        try:
+            absences = api(f"/me/{year}/absences") or []
+        except Exception:
+            absences = []
+        courses = []
+        for g in raw:
+            notes = [n for n in (num(x) for x in (g.get("grades") or [])) if n is not None]
+            exam = num(g.get("exam"))
+            avg = num(g.get("average"))
+            courses.append({
+                "name": clean(g.get("course")),
+                "teacher": clean(g.get("teacher")),
+                "trimester": clean(g.get("trimester_name")) or str(g.get("trimester") or ""),
+                "coef": num(g.get("coef")) or 0,
+                "ects": num(g.get("ects")) or 0,
+                "grades": notes,
+                "exam": exam,
+                "average": avg,
+            })
+        abs_ = [{"date": int(x.get("date", 0)) // 1000, "course": clean(x.get("course_name")),
+                 "justified": bool(x.get("justified"))} for x in absences]
+        abs_.sort(key=lambda x: -x["date"])
+        return {"year": year, "courses": courses, "absences": abs_}
+
+    out(cached("grades", GRADES_TTL, fetch))
+
+
+def cmd_login():
+    # deux lignes ; pas besoin d'attendre la fin de stdin (le shell ne le ferme pas)
+    user = sys.stdin.readline().strip()
+    pwd = sys.stdin.readline().rstrip("\r\n")
+    if not user or not pwd:
+        return out({"ok": False, "error": "identifiant et mot de passe requis"})
+    try:
+        tok, exp = fetch_token(user, pwd)
+        store_password(user, pwd)
+    except Exception as e:
+        return out({"ok": False, "error": str(e)})
+    with open(CONF, "w") as f:
+        json.dump({"user": user}, f)
+    for n in os.listdir(CACHE):
+        os.remove(os.path.join(CACHE, n))
+    with open(os.path.join(CACHE, "token.json"), "w") as f:
+        json.dump({"tok": tok, "exp": exp}, f)
+    out({"ok": True, "user": user})
+
+
+def cmd_logout():
+    user = get_user()
+    if user:
+        subprocess.run(["secret-tool", "clear", "service", "myges", "username", user])
+    for n in os.listdir(CACHE):
+        os.remove(os.path.join(CACHE, n))
+    try:
+        os.remove(CONF)
+    except OSError:
+        pass
+    out({"ok": True})
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    cmd = args[0] if args else "status"
+    if cmd == "login":
+        cmd_login()
+    elif cmd == "logout":
+        cmd_logout()
+    elif cmd == "agenda" and len(args) == 3:
+        out(agenda(args[1], args[2]))
+    elif cmd == "grades":
+        cmd_grades()
+    elif cmd == "status":
+        # sans lire le trousseau (au démarrage du shell, il pourrait être encore verrouillé) :
+        # un mot de passe manquant se verra à la première demande de jeton
+        user = get_user()
+        out({"configured": bool(user), "user": user})
+    else:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

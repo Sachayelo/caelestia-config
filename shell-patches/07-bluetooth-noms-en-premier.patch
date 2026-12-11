@@ -1,0 +1,22 @@
+--- a/modules/nexus/pages/bluetooth/BluetoothPairing.qml
++++ b/modules/nexus/pages/bluetooth/BluetoothPairing.qml
+@@ -75,7 +75,7 @@
+             list.anchors.top: scanIndicator.bottom
+ 
+             model: ScriptModel {
+-                values: Bluetooth.devices.values.filter(d => !d.bonded).sort((a, b) => (b.pairing - a.pairing) || a.name.localeCompare(b.name)) // qmllint disable unresolved-type
++                values: Bluetooth.devices.values.filter(d => !d.bonded).sort((a, b) => (b.pairing - a.pairing) || ((d => !/^([0-9A-F]{2}[-:]){5}[0-9A-F]{2}$/i.test(d.name))(b) - (d => !/^([0-9A-F]{2}[-:]){5}[0-9A-F]{2}$/i.test(d.name))(a)) || a.name.localeCompare(b.name)) // qmllint disable unresolved-type
+             }
+ 
+             delegate: Item {
+--- a/modules/bar/popouts/Bluetooth.qml
++++ b/modules/bar/popouts/Bluetooth.qml
+@@ -63,7 +63,7 @@
+ 
+     Repeater {
+         model: ScriptModel {
+-            values: [...Bluetooth.devices.values].sort((a, b) => (b.connected - a.connected) || (b.paired - a.paired) || a.name.localeCompare(b.name)).slice(0, 5) // qmllint disable unresolved-type
++            values: [...Bluetooth.devices.values].sort((a, b) => (b.connected - a.connected) || (b.paired - a.paired) || ((d => !/^([0-9A-F]{2}[-:]){5}[0-9A-F]{2}$/i.test(d.name))(b) - (d => !/^([0-9A-F]{2}[-:]){5}[0-9A-F]{2}$/i.test(d.name))(a)) || a.name.localeCompare(b.name)).slice(0, 5) // qmllint disable unresolved-type
+         }
+ 
+         RowLayout {

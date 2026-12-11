@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Statistiques Claude Code pour l'onglet « Claude » du dashboard Caelestia.
+
+Lit ~/.claude (transcripts, settings, .claude.json) et sort un JSON sur stdout.
+Un cache par fichier (mtime/taille) évite de relire les gros transcripts.
+"""
+import collections
+import datetime as dt
+import glob
+import json
+import os
+import sys
+
+HOME = os.path.expanduser("~")
+CLAUDE = os.path.join(HOME, ".claude")
+CACHE = os.path.join(HOME, ".cache", "claude-stats.json")
+CACHE_VERSION = 2
+
+MODEL_NAMES = {
+    "opus": "Opus", "sonnet": "Sonnet", "haiku": "Haiku", "fable": "Fable",
+}
+
+
+def pretty_model(mid: str) -> str:
+    """claude-opus-5-5 -> Opus 5.5 ; opus[1m] -> Opus · 1M"""
+    if not mid:
+        return "?"
+    m = mid.replace("claude-", "")
+    ctx = ""
+    if "[1m]" in m:
+        m, ctx = m.replace("[1m]", ""), " · 1M"
+    parts = m.split("-")
+    name = MODEL_NAMES.get(parts[0], parts[0].capitalize())
+    ver = ".".join(p for p in parts[1:] if p.isdigit() and len(p) < 4)
+    return f"{name} {ver}".strip() + ctx
+
+
+def parse_ts(s):
+    try:
+        return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone()
+    except Exception:
+        return None
+
+
+def scan_file(path: str) -> dict:
+    """Résumé d'une session (un fichier .jsonl)."""
+    title = first_prompt = None
+    last_prompt = None
+    cost = 0.0
+    lines_added = lines_removed = 0
+    start = end = None
+    human_msgs = 0
+    tools = collections.Counter()
+    # jour -> modèle -> [in, out, cache_read, cache_write]
+    days = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0, 0, 0]))
+    hours = [0] * 24
+    events = []  # (timestamp epoch, tokens) pour la fenêtre 5 h
+    seen = set()
+    cwd = None
+    effort = last_model = None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            # filtre rapide : on ignore les lignes qui ne nous intéressent pas
+            if '"type":"assistant"' not in line and '"type":"user"' not in line and \
+               '"type":"ai-title"' not in line and '"type":"cost-state"' not in line and \
+               '"type":"last-prompt"' not in line and '"type":"custom-title"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            t = d.get("type")
+            if t == "ai-title" and not title:
+                title = d.get("aiTitle")
+            elif t == "custom-title":
+                title = d.get("customTitle") or title
+            elif t == "last-prompt":
+                last_prompt = d.get("lastPrompt")
+            elif t == "cost-state":
+                cost = d.get("totalCostUSD", cost) or cost
+                lines_added = d.get("totalLinesAdded", lines_added) or lines_added
+                lines_removed = d.get("totalLinesRemoved", lines_removed) or lines_removed
+            elif t in ("user", "assistant"):
+                ts = parse_ts(d.get("timestamp", ""))
+                if ts:
+                    start = ts if start is None or ts < start else start
+                    end = ts if end is None or ts > end else end
+                cwd = cwd or d.get("cwd")
+                msg = d.get("message") or {}
+                if t == "user":
+                    if d.get("isMeta") or d.get("isSidechain"):
+                        continue
+                    c = msg.get("content")
+                    text = c if isinstance(c, str) else next(
+                        (b.get("text") for b in c or [] if isinstance(b, dict) and b.get("type") == "text"), None)
+                    if not text or text.startswith("<") or text.startswith("[Request interrupted"):
+                        continue
+                    human_msgs += 1
+                    if first_prompt is None:
+                        first_prompt = text
+                    if ts:
+                        hours[ts.hour] += 1
+                else:
+                    for b in msg.get("content") or []:
+                        if isinstance(b, dict) and b.get("type") == "tool_use":
+                            tools[b.get("name", "?")] += 1
+                    mid = msg.get("id")
+                    if mid in seen:  # un message est écrit en plusieurs lignes (même usage)
+                        continue
+                    seen.add(mid)
+                    if d.get("effort"):
+                        effort = d["effort"]
+                    if msg.get("model", "").startswith("claude-"):
+                        last_model = msg["model"]
+                    u = msg.get("usage") or {}
+                    model = msg.get("model") or "?"
+                    if model.startswith("<"):
+                        continue
+                    if ts:
+                        day = ts.date().isoformat()
+                        v = days[day][model]
+                        v[0] += u.get("input_tokens", 0)
+                        v[1] += u.get("output_tokens", 0)
+                        v[2] += u.get("cache_read_input_tokens", 0)
+                        v[3] += u.get("cache_creation_input_tokens", 0)
+                        events.append((ts.timestamp(), u.get("output_tokens", 0) + u.get("input_tokens", 0)
+                                       + u.get("cache_creation_input_tokens", 0)))
+    return {
+        "id": os.path.basename(path)[:-6],
+        "title": title,
+        "prompt": first_prompt or last_prompt,
+        "cost": cost,
+        "added": lines_added,
+        "removed": lines_removed,
+        "start": start.timestamp() if start else None,
+        "end": end.timestamp() if end else None,
+        "msgs": human_msgs,
+        "cwd": cwd,
+        "tools": dict(tools),
+        "days": {d: dict(m) for d, m in days.items()},
+        "hours": hours,
+        "events": events[-400:],
+        "effort": effort,
+        "lastModel": last_model,
+    }
+
+
+USAGE_CACHE = os.path.join(HOME, ".cache", "claude-usage.json")
+
+
+def fetch_quota():
+    """Quota réel (session 5 h / semaine), comme /usage dans Claude Code.
+
+    Adresse non documentée d'Anthropic, appelée avec le jeton de connexion de
+    Claude Code. Le jeton n'est jamais rafraîchi ici (ça déconnecterait Claude
+    Code) : s'il a expiré, on garde la dernière valeur connue.
+    Mis en cache 60 s pour ne pas interroger le serveur à chaque rafraîchissement.
+    """
+    import time
+    import urllib.request
+    now = time.time()
+    try:
+        cached = json.load(open(USAGE_CACHE))
+    except Exception:
+        cached = None
+    if cached and now - cached.get("fetched", 0) < 60:
+        return cached
+    try:
+        oauth = json.load(open(os.path.join(CLAUDE, ".credentials.json")))["claudeAiOauth"]
+        if oauth.get("expiresAt", 0) / 1000 < now + 30:
+            raise RuntimeError("jeton expiré")
+        req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
+            "Authorization": "Bearer " + oauth["accessToken"],
+            "anthropic-beta": "oauth-2025-04-20",
+            "User-Agent": "claude-stats",
+        })
+        data = json.load(urllib.request.urlopen(req, timeout=6))
+
+        def part(key):
+            v = data.get(key) or {}
+            if v.get("utilization") is None:
+                return None
+            ts = parse_ts(v.get("resets_at") or "")
+            return {"pct": v.get("utilization_precise", v["utilization"]),
+                    "resets": ts.timestamp() if ts else None}
+
+        q = {"fetched": now, "session": part("five_hour"), "week": part("seven_day"),
+             "weekOpus": part("seven_day_opus")}
+        os.makedirs(os.path.dirname(USAGE_CACHE), exist_ok=True)
+        with open(USAGE_CACHE + ".tmp", "w") as f:
+            json.dump(q, f)
+        os.replace(USAGE_CACHE + ".tmp", USAGE_CACHE)
+        return q
+    except Exception as e:
+        if cached and now - cached.get("fetched", 0) < 3600:
+            return dict(cached, stale=True)
+        return {"error": str(e)[:80]}
+
+
+def main():
+    try:
+        cache = json.load(open(CACHE))
+        if cache.get("v") != CACHE_VERSION:
+            cache = {}
+    except Exception:
+        cache = {}
+    files = cache.get("files", {})
+    new_files = {}
+    for path in glob.glob(os.path.join(CLAUDE, "projects", "*", "*.jsonl")):
+        st = os.stat(path)
+        key = f"{st.st_mtime_ns}:{st.st_size}"
+        old = files.get(path)
+        if old and old.get("key") == key:
+            new_files[path] = old
+        else:
+            new_files[path] = {"key": key, "data": scan_file(path)}
+    try:
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        tmp = CACHE + ".tmp"
+        json.dump({"v": CACHE_VERSION, "files": new_files}, open(tmp, "w"))
+        os.replace(tmp, CACHE)
+    except Exception:
+        pass
+
+    sessions = [v["data"] for v in new_files.values() if v["data"]["start"]]
+    sessions.sort(key=lambda s: s["end"] or 0, reverse=True)
+
+    now = dt.datetime.now().astimezone()
+    today = now.date()
+
+    # ---- tokens par jour / par modèle
+    per_day = collections.defaultdict(lambda: [0, 0, 0, 0])
+    per_model = collections.defaultdict(int)
+    for s in sessions:
+        for day, models in s["days"].items():
+            for model, v in models.items():
+                for i in range(4):
+                    per_day[day][i] += v[i]
+                per_model[model] += v[1]  # répartition sur les tokens de sortie
+
+    def total(v):  # hors lectures de cache (comptées à part)
+        return v[0] + v[1] + v[3]
+
+    def window(ndays):
+        out = [0, 0, 0, 0]
+        for i in range(ndays):
+            v = per_day.get((today - dt.timedelta(days=i)).isoformat())
+            if v:
+                for k in range(4):
+                    out[k] += v[k]
+        return out
+
+    # sorties par jour et par famille de modèle (pour le graphe empilé)
+    fam_day = collections.defaultdict(lambda: collections.defaultdict(int))
+    for s in sessions:
+        for day, models in s["days"].items():
+            for model, v in models.items():
+                fam_day[day][pretty_model(model)] += v[1]
+    last30 = []
+    for i in range(29, -1, -1):
+        d = today - dt.timedelta(days=i)
+        v = per_day.get(d.isoformat(), [0, 0, 0, 0])
+        last30.append({"day": d.isoformat(), "label": "lmmjvsd"[d.weekday()], "dom": d.day,
+                       "weekend": d.weekday() >= 5, "out": v[1], "total": total(v),
+                       "byModel": dict(fam_day.get(d.isoformat(), {}))})
+
+    # ---- fenêtre glissante de 5 h (approximation du quota d'abonnement)
+    cutoff = now.timestamp() - 5 * 3600
+    win_events = sorted(tuple(e) for s in sessions for e in s["events"] if e[0] >= cutoff)
+    win_tokens = sum(e[1] for e in win_events)
+    win_reset = (win_events[0][0] + 5 * 3600) if win_events else None
+
+    # ---- streak et heures
+    active_days = {d for d, v in per_day.items() if total(v)}
+    streak = 0
+    d = today if today.isoformat() in active_days else today - dt.timedelta(days=1)
+    while d.isoformat() in active_days:
+        streak += 1
+        d -= dt.timedelta(days=1)
+    hours = [0] * 24
+    tools = collections.Counter()
+    for s in sessions:
+        for h, n in enumerate(s["hours"]):
+            hours[h] += n
+        tools.update(s["tools"])
+    peak = max(range(24), key=lambda h: hours[h]) if any(hours) else None
+
+    # ---- config / compte
+    try:
+        settings = json.load(open(os.path.join(CLAUDE, "settings.json")))
+    except Exception:
+        settings = {}
+    try:
+        cj = json.load(open(os.path.join(HOME, ".claude.json")))
+    except Exception:
+        cj = {}
+    oa = cj.get("oauthAccount") or {}
+    plan = (oa.get("organizationType") or "").replace("claude_", "").capitalize() or "?"
+
+    # modèle préféré : alias des réglages (« opus[1m] ») résolu avec le dernier modèle utilisé
+    pref = settings.get("model", "")
+    fam = pref.split("[")[0].replace("claude-", "").split("-")[0]
+    resolved = next((s["lastModel"] for s in sessions if s.get("lastModel") and fam in s["lastModel"]), None)
+    model_label = pretty_model(resolved + ("[1m]" if "[1m]" in pref else "")) if resolved and "-" not in pref else pretty_model(pref)
+
+    month_prefix = today.isoformat()[:7]
+    month_sessions = [s for s in sessions if dt.datetime.fromtimestamp(s["start"]).date().isoformat()[:7] == month_prefix]
+
+    total_models = sum(per_model.values()) or 1
+    models = sorted(({"name": pretty_model(m), "share": v / total_models} for m, v in per_model.items() if v),
+                    key=lambda x: -x["share"])
+    merged = collections.OrderedDict()
+    for m in models:
+        merged[m["name"]] = merged.get(m["name"], 0) + m["share"]
+
+    out = {
+        "generated": now.timestamp(),
+        "plan": plan,
+        "name": oa.get("displayName") or "",
+        "model": model_label,
+        "effort": settings.get("effortLevel") or next((s["effort"] for s in sessions if s.get("effort")), ""),
+        "since": cj.get("claudeCodeFirstTokenDate", "")[:10],
+        "startups": cj.get("numStartups", 0),
+        "today": {"tokens": total(window(1)), "out": window(1)[1]},
+        "week": {"tokens": total(window(7)), "out": window(7)[1]},
+        "month": {"sessions": len(month_sessions), "cost": sum(s["cost"] for s in month_sessions)},
+        "all": {
+            "sessions": len(sessions),
+            "cost": sum(s["cost"] for s in sessions),
+            "msgs": sum(s["msgs"] for s in sessions),
+            "added": sum(s["added"] for s in sessions),
+            "removed": sum(s["removed"] for s in sessions),
+            "out": sum(v[1] for v in per_day.values()),
+            "cacheRead": sum(v[2] for v in per_day.values()),
+            "tokens": sum(total(v) for v in per_day.values()),
+        },
+        "quota": fetch_quota(),
+        "window": {"tokens": win_tokens, "reset": win_reset, "requests": len(win_events)},
+        "days": last30,
+        "models": [{"name": k, "share": v} for k, v in merged.items()][:4],
+        "streak": streak,
+        "activeDays": len(active_days),
+        "peakHour": peak,
+        "hours": hours,
+        "tools": [{"name": k, "count": v} for k, v in tools.most_common(5)],
+        "recent": [{
+            "id": s["id"],
+            "title": s["title"] or (s["prompt"] or "Sans titre")[:70],
+            "prompt": (s["prompt"] or "")[:120],
+            "end": s["end"],
+            "msgs": s["msgs"],
+            "cost": s["cost"],
+            "cwd": s["cwd"] or HOME,
+        } for s in [s for s in sessions if s["msgs"]][:6]],
+    }
+    json.dump(out, sys.stdout, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main()

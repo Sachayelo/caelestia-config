@@ -1,0 +1,1130 @@
+--- a/modules/dashboard/Content.qml
++++ b/modules/dashboard/Content.qml
+@@ -47,6 +47,12 @@
+                 iconName: "share",
+                 text: "Partage",
+                 enabled: true
++            },
++            {
++                component: claudeComponent,
++                iconName: "auto_awesome",
++                text: "Claude",
++                enabled: true
+             }
+         ];
+         return allTabs.filter(tab => tab.enabled);
+@@ -194,6 +200,12 @@
+                 LocalSendTab {}
+             }
+ 
++            Component {
++                id: claudeComponent
++
++                ClaudeTab {}
++            }
++
+             Behavior on contentX {
+                 Anim {}
+             }
+--- a/modules/Shortcuts.qml
++++ b/modules/Shortcuts.qml
+@@ -144,6 +144,22 @@
+         Component.onCompleted: LocalSend.start() // service d'envoi/réception au démarrage
+     }
+ 
++    // Onglet « Claude » du dashboard (juste après Partage) : ouvre / ferme
++    IpcHandler {
++        function open(): void {
++            const s = ShellState.forActive();
++            const tab = LocalSend.tabIndex() + 1;
++            if (s.dashboard && s.dashboardTab === tab) {
++                s.dashboard = false;
++                return;
++            }
++            s.dashboardTab = tab;
++            s.dashboard = true;
++        }
++
++        target: "claude"
++    }
++
+     IpcHandler {
+         function open(): void {
+             WindowFactory.create();
+--- a/modules/dashboard/ClaudeTab.qml
++++ b/modules/dashboard/ClaudeTab.qml
+@@ -0,0 +1,1024 @@
++pragma ComponentBehavior: Bound
++
++import QtQuick
++import QtQuick.Layouts
++import Quickshell
++import Caelestia.Config
++import qs.components
++import qs.components.controls
++import qs.services
++
++// Onglet « Claude » : utilisation de Claude Code (données lues par bin/claude-stats)
++Item {
++    id: root
++
++    readonly property string home: Quickshell.env("HOME")
++    readonly property var s: ClaudeStats.data
++    property real now: Date.now() / 1000
++
++    // graphe
++    property int range: 14
++    property int hoverIndex: -1
++    readonly property var days: (s?.days ?? []).slice(-range)
++    readonly property var modelNames: (s?.models ?? []).map(m => m.name)
++    readonly property list<color> modelColours: [Colours.palette.m3primary, Colours.palette.m3tertiary, Colours.palette.m3outline, Colours.palette.m3inversePrimary]
++    readonly property real maxOut: Math.max(1, ...days.map(d => d.out))
++    readonly property real gridStep: niceStep(maxOut / 3)
++    readonly property real gridTop: Math.max(gridStep, Math.ceil(maxOut / gridStep) * gridStep)
++    readonly property real periodOut: days.reduce((a, d) => a + d.out, 0)
++    readonly property real periodAvg: days.length ? periodOut / days.length : 0
++    readonly property var periodBest: days.reduce((b, d) => !b || d.out > b.out ? d : b, null)
++
++    implicitWidth: 980
++    implicitHeight: layout.implicitHeight + Tokens.padding.large * 2
++
++    function refresh(): void {
++        root.now = Date.now() / 1000;
++        ClaudeStats.refresh(true);
++    }
++
++    function niceStep(v: real): real {
++        if (v <= 0)
++            return 1;
++        const p = Math.pow(10, Math.floor(Math.log10(v)));
++        const f = v / p;
++        return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
++    }
++
++    function modelColour(name: string): color {
++        const i = modelNames.indexOf(name);
++        return modelColours[Math.max(0, i) % modelColours.length];
++    }
++
++    function fmt(n: real): string {
++        if (n === undefined || n === null || isNaN(n))
++            return "–";
++        if (n < 1000)
++            return Math.round(n).toString();
++        if (n < 1e6)
++            return (n / 1000).toFixed(n < 1e4 ? 1 : 0).replace(".", ",") + " k";
++        if (n < 1e9)
++            return (n / 1e6).toFixed(n < 1e7 ? 2 : 1).replace(".", ",") + " M";
++        return (n / 1e9).toFixed(2).replace(".", ",") + " G";
++    }
++
++    function day(iso: string, format: string): string {
++        return new Date(iso + "T12:00:00").toLocaleDateString(Qt.locale("fr_FR"), format);
++    }
++
++    function ago(t: real): string {
++        const d = root.now - t;
++        if (d < 90)
++            return "à l'instant";
++        if (d < 3600)
++            return "il y a " + Math.round(d / 60) + " min";
++        if (d < 86400)
++            return "il y a " + Math.round(d / 3600) + " h";
++        if (d < 86400 * 7)
++            return "il y a " + Math.round(d / 86400) + " j";
++        return new Date(t * 1000).toLocaleDateString(Qt.locale("fr_FR"), "d MMM");
++    }
++
++    function until(t: real): string {
++        const d = Math.max(0, t - root.now);
++        const h = Math.floor(d / 3600);
++        const m = Math.floor((d % 3600) / 60);
++        return h > 0 ? h + " h " + String(m).padStart(2, "0") : m + " min";
++    }
++
++    function resume(id: string, cwd: string): void {
++        Quickshell.execDetached(["kitty", "--directory", cwd, root.home + "/.local/bin/claude", "--resume", id]);
++    }
++
++    // Les données viennent du service ClaudeStats (gardées entre deux ouvertures) ;
++    // elles ne sont relues que si elles ont plus de 20 s
++    Component.onCompleted: {
++        ClaudeStats.users++;
++        ClaudeStats.refresh(false);
++    }
++    Component.onDestruction: ClaudeStats.users--
++
++    Connections {
++        target: ClaudeStats
++
++        function onFetchedChanged(): void {
++            root.now = Date.now() / 1000;
++        }
++    }
++
++    ColumnLayout {
++        id: layout
++
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.top: parent.top
++        anchors.margins: Tokens.padding.large
++        spacing: Tokens.spacing.large
++
++        // ================================================================ en-tête
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.medium
++
++            StyledRect {
++                implicitWidth: 44
++                implicitHeight: 44
++                radius: Tokens.rounding.full
++                color: Colours.palette.m3primaryContainer
++
++                MaterialIcon {
++                    anchors.centerIn: parent
++                    text: "auto_awesome"
++                    color: Colours.palette.m3onPrimaryContainer
++                    fontStyle: Tokens.font.icon.large
++                }
++            }
++
++            ColumnLayout {
++                Layout.fillWidth: true
++                spacing: 0
++
++                StyledText {
++                    text: "Claude"
++                    font: Tokens.font.title.large
++                }
++
++                StyledText {
++                    Layout.fillWidth: true
++                    text: root.s ? "Abonnement " + root.s.plan + " · Claude Code depuis " + root.day(root.s.since, "MMMM yyyy") + " · " + root.s.activeDays + " jours actifs · " + root.s.all.sessions + " conversations" : "Chargement…"
++                    color: Colours.palette.m3onSurfaceVariant
++                    font: Tokens.font.body.small
++                    elide: Text.ElideRight
++                }
++            }
++
++            // modèle par défaut
++            StyledRect {
++                implicitWidth: modelPill.implicitWidth + Tokens.padding.large * 2
++                implicitHeight: modelPill.implicitHeight + Tokens.padding.small * 2
++                radius: Tokens.rounding.full
++                color: Colours.palette.m3primaryContainer
++
++                RowLayout {
++                    id: modelPill
++
++                    anchors.centerIn: parent
++                    spacing: Tokens.spacing.small
++
++                    MaterialIcon {
++                        text: "neurology"
++                        color: Colours.palette.m3onPrimaryContainer
++                    }
++
++                    StyledText {
++                        text: root.s?.model ?? "–"
++                        color: Colours.palette.m3onPrimaryContainer
++                        font: Tokens.font.title.small
++                    }
++
++                    StyledText {
++                        visible: !!root.s?.effort
++                        text: "· " + (root.s?.effort ?? "")
++                        color: Colours.palette.m3onPrimaryContainer
++                        opacity: 0.75
++                        font: Tokens.font.body.small
++                    }
++                }
++            }
++
++            IconBtn {
++                icon: "add_comment"
++                onClicked: Quickshell.execDetached(["kitty", "--directory", root.home, root.home + "/.local/bin/claude"])
++            }
++
++            IconBtn {
++                icon: "refresh"
++                onClicked: root.refresh()
++            }
++        }
++
++        // ================================================================ corps
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.large
++
++            // ------------------------------------------------ colonne gauche
++            ColumnLayout {
++                Layout.preferredWidth: 320
++                Layout.maximumWidth: 320
++                Layout.fillHeight: true
++                spacing: Tokens.spacing.medium
++
++                GridLayout {
++                    Layout.fillWidth: true
++                    columns: 2
++                    rowSpacing: Tokens.spacing.medium
++                    columnSpacing: Tokens.spacing.medium
++
++                    Stat {
++                        icon: "today"
++                        value: root.fmt(root.s?.today.tokens)
++                        label: "aujourd'hui"
++                    }
++
++                    Stat {
++                        icon: "date_range"
++                        value: root.fmt(root.s?.week.tokens)
++                        label: "sur 7 jours"
++                    }
++
++                    Stat {
++                        icon: "local_fire_department"
++                        value: root.s ? root.s.streak + (root.s.streak > 1 ? " jours" : " jour") : "–"
++                        label: "d'affilée"
++                    }
++
++                    Stat {
++                        icon: "payments"
++                        value: root.s ? "≈ " + root.s.month.cost.toFixed(0) + " $" : "–"
++                        label: "API ce mois"
++                    }
++                }
++
++                // quota réel (session 5 h + semaine), sinon estimation locale
++                Card {
++                    Layout.fillWidth: true
++
++                    ColumnLayout {
++                        Layout.fillWidth: true
++                        spacing: Tokens.spacing.medium
++
++                        Quota {
++                            visible: !!root.s?.quota?.session
++                            icon: "hourglass_top"
++                            title: "Session"
++                            pct: root.s?.quota?.session?.pct ?? 0
++                            resets: root.s?.quota?.session?.resets ?? 0
++                        }
++
++                        Quota {
++                            visible: !!root.s?.quota?.week
++                            icon: "calendar_month"
++                            title: "Semaine"
++                            pct: root.s?.quota?.week?.pct ?? 0
++                            resets: root.s?.quota?.week?.resets ?? 0
++                        }
++
++                        // repli si le quota n'est pas disponible (hors ligne, jeton expiré…)
++                        ColumnLayout {
++                            Layout.fillWidth: true
++                            visible: !root.s?.quota?.session
++                            spacing: Tokens.spacing.small
++
++                            RowLayout {
++                                Layout.fillWidth: true
++                                spacing: Tokens.spacing.small
++
++                                MaterialIcon {
++                                    text: "hourglass_top"
++                                    color: Colours.palette.m3primary
++                                }
++
++                                StyledText {
++                                    Layout.fillWidth: true
++                                    text: "Fenêtre 5 h (estimation)"
++                                    font: Tokens.font.title.small
++                                    elide: Text.ElideRight
++                                }
++
++                                StyledText {
++                                    text: root.s?.window.reset ? "libre dans " + root.until(root.s.window.reset) : "rien en cours"
++                                    color: Colours.palette.m3onSurfaceVariant
++                                    font: Tokens.font.body.small
++                                }
++                            }
++
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: root.s ? root.fmt(root.s.window.tokens) + " tokens · " + root.s.window.requests + " requêtes" : ""
++                                color: Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.body.small
++                            }
++                        }
++
++                        StyledText {
++                            Layout.fillWidth: true
++                            visible: !!root.s?.quota?.stale
++                            text: "dernière valeur connue (" + root.ago(root.s?.quota?.fetched ?? 0) + ")"
++                            color: Colours.palette.m3onSurfaceVariant
++                            font: Tokens.font.label.small
++                        }
++                    }
++                }
++
++                // heures d'activité
++                Card {
++                    Layout.fillWidth: true
++                    Layout.fillHeight: true
++
++                    ColumnLayout {
++                        Layout.fillWidth: true
++                        spacing: Tokens.spacing.small
++
++                        RowLayout {
++                            Layout.fillWidth: true
++                            spacing: Tokens.spacing.small
++
++                            MaterialIcon {
++                                text: "schedule"
++                                color: Colours.palette.m3primary
++                            }
++
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: "Tes heures"
++                                font: Tokens.font.title.small
++                            }
++
++                            StyledText {
++                                visible: root.s?.peakHour !== null && root.s?.peakHour !== undefined
++                                text: "pic à " + (root.s?.peakHour ?? 0) + " h"
++                                color: Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.body.small
++                            }
++                        }
++
++                        Row {
++                            id: hourStrip
++
++                            readonly property real maxH: Math.max(1, ...(root.s?.hours ?? [0]))
++
++                            Layout.fillWidth: true
++                            Layout.topMargin: Tokens.spacing.extraSmall
++                            spacing: 2
++
++                            Repeater {
++                                model: 24
++
++                                StyledRect {
++                                    required property int index
++                                    readonly property real v: (root.s?.hours ?? [])[index] ?? 0
++
++                                    width: (hourStrip.width - 23 * hourStrip.spacing) / 24
++                                    height: 22
++                                    radius: 3
++                                    color: v > 0 ? Qt.alpha(Colours.palette.m3primary, 0.18 + 0.82 * v / hourStrip.maxH) : Colours.palette.m3surfaceContainerHighest
++                                }
++                            }
++                        }
++
++                        Item {
++                            Layout.fillWidth: true
++                            implicitHeight: 16
++
++                            Repeater {
++                                model: [0, 6, 12, 18]
++
++                                StyledText {
++                                    required property int modelData
++
++                                    x: hourStrip.width * modelData / 24
++                                    text: modelData + " h"
++                                    color: Colours.palette.m3onSurfaceVariant
++                                    font: Tokens.font.label.small
++                                }
++                            }
++                        }
++
++                        Flow {
++                            Layout.fillWidth: true
++                            Layout.topMargin: Tokens.spacing.small
++                            spacing: Tokens.spacing.small
++
++                            Chip {
++                                icon: "forum"
++                                text: root.s ? root.s.all.msgs + " messages" : ""
++                            }
++
++                            Chip {
++                                icon: "terminal"
++                                text: (root.s?.tools.length ?? 0) > 0 ? root.s.tools[0].count + "× " + root.s.tools[0].name : ""
++                            }
++
++                            Chip {
++                                icon: "difference"
++                                text: root.s ? "+" + root.s.all.added + " / −" + root.s.all.removed + " lignes" : ""
++                            }
++                        }
++                    }
++                }
++            }
++
++            // ------------------------------------------------ graphe
++            Card {
++                Layout.fillWidth: true
++                Layout.fillHeight: true
++
++                ColumnLayout {
++                    Layout.fillWidth: true
++                    Layout.fillHeight: true
++                    spacing: Tokens.spacing.medium
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        spacing: Tokens.spacing.medium
++
++                        ColumnLayout {
++                            Layout.fillWidth: true
++                            spacing: 0
++
++                            StyledText {
++                                text: "Tokens générés"
++                                font: Tokens.font.title.small
++                            }
++
++                            StyledText {
++                                Layout.fillWidth: true
++                                elide: Text.ElideRight
++                                text: root.fmt(root.periodOut) + " sur " + root.range + " j · moy. " + root.fmt(root.periodAvg) + " / jour" + (root.periodBest && root.periodBest.out > 0 ? " · record le " + root.day(root.periodBest.day, "d MMM") : "")
++                                color: Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.body.small
++                            }
++                        }
++
++                        // 7 / 14 / 30 jours
++                        StyledRect {
++                            implicitWidth: seg.implicitWidth + 6
++                            implicitHeight: seg.implicitHeight + 6
++                            radius: Tokens.rounding.full
++                            color: Colours.palette.m3surfaceContainerHighest
++
++                            Row {
++                                id: seg
++
++                                anchors.centerIn: parent
++                                spacing: 2
++
++                                Repeater {
++                                    model: [7, 14, 30]
++
++                                    StyledRect {
++                                        id: segBtn
++
++                                        required property int modelData
++                                        readonly property bool on: root.range === modelData
++
++                                        implicitWidth: segText.implicitWidth + Tokens.padding.medium * 2
++                                        implicitHeight: segText.implicitHeight + Tokens.padding.extraSmall * 2
++                                        radius: Tokens.rounding.full
++                                        color: on ? Colours.palette.m3primary : "transparent"
++
++                                        StateLayer {
++                                            radius: segBtn.radius
++                                            color: segBtn.on ? Colours.palette.m3onPrimary : Colours.palette.m3onSurface
++                                            onClicked: root.range = segBtn.modelData
++                                        }
++
++                                        StyledText {
++                                            id: segText
++
++                                            anchors.centerIn: parent
++                                            text: segBtn.modelData + " j"
++                                            color: segBtn.on ? Colours.palette.m3onPrimary : Colours.palette.m3onSurfaceVariant
++                                            font: Tokens.font.label.large
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                    }
++
++                    // zone du graphe
++                    Item {
++                        id: chart
++
++                        readonly property real axisW: 40
++                        readonly property real labelsH: 20
++                        readonly property real plotH: height - labelsH
++                        readonly property real slotW: (width - axisW) / Math.max(1, root.days.length)
++
++                        Layout.fillWidth: true
++                        Layout.fillHeight: true
++                        Layout.minimumHeight: 200
++                        Layout.minimumWidth: 0
++                        implicitWidth: 0
++
++                        // lignes de la grille + graduations
++                        Repeater {
++                            model: Math.round(root.gridTop / root.gridStep) + 1
++
++                            Item {
++                                id: gridLine
++
++                                required property int index
++
++                                anchors.left: parent.left
++                                anchors.right: parent.right
++                                y: chart.plotH - chart.plotH * (index * root.gridStep) / root.gridTop
++
++                                StyledText {
++                                    anchors.verticalCenter: parent.top
++                                    width: chart.axisW - Tokens.spacing.small
++                                    horizontalAlignment: Text.AlignRight
++                                    text: root.fmt(gridLine.index * root.gridStep)
++                                    color: Colours.palette.m3onSurfaceVariant
++                                    font: Tokens.font.label.small
++                                }
++
++                                Rectangle {
++                                    x: chart.axisW
++                                    width: parent.width - chart.axisW
++                                    height: 1
++                                    color: Colours.palette.m3outlineVariant
++                                    opacity: gridLine.index === 0 ? 1 : 0.5
++                                }
++                            }
++                        }
++
++                        // barres
++                        Repeater {
++                            model: ScriptModel {
++                                values: root.days
++                            }
++
++                            Item {
++                                id: slot
++
++                                required property var modelData
++                                required property int index
++                                readonly property bool isToday: index === root.days.length - 1
++                                readonly property bool hovered: root.hoverIndex === index
++                                readonly property real barH: modelData.out > 0 && chart.plotH > 0 ? Math.min(chart.plotH, Math.max(3, chart.plotH * modelData.out / root.gridTop)) : 0
++
++                                x: chart.axisW + index * chart.slotW
++                                width: chart.slotW
++                                height: chart.height
++
++                                // surbrillance au survol
++                                StyledRect {
++                                    anchors.horizontalCenter: parent.horizontalCenter
++                                    width: parent.width - 2
++                                    height: chart.plotH
++                                    radius: Tokens.rounding.small
++                                    color: Colours.palette.m3onSurface
++                                    opacity: slot.hovered ? 0.06 : 0
++
++                                    Behavior on opacity {
++                                        Anim {}
++                                    }
++                                }
++
++                                // Barre empilée par modèle. Les coins arrondis sont portés par les
++                                // segments du haut et du bas : pas de découpage (rendu à part) par barre
++                                Item {
++                                    id: bar
++
++                                    readonly property real r: Math.min(6, width / 2)
++                                    // modèles présents ce jour-là, du haut vers le bas (principal en bas)
++                                    readonly property var segs: root.modelNames.slice().reverse().filter(n => (slot.modelData.byModel[n] ?? 0) > 0)
++
++                                    anchors.horizontalCenter: parent.horizontalCenter
++                                    y: chart.plotH - height
++                                    width: Math.max(3, Math.min(26, chart.slotW * 0.62))
++                                    height: slot.barH
++                                    opacity: root.hoverIndex === -1 || slot.hovered ? 1 : 0.55
++
++                                    Column {
++                                        anchors.left: parent.left
++                                        anchors.right: parent.right
++                                        anchors.bottom: parent.bottom
++
++                                        Repeater {
++                                            model: bar.segs
++
++                                            Rectangle {
++                                                required property string modelData
++                                                required property int index
++
++                                                width: parent.width
++                                                height: slot.modelData.out > 0 ? bar.height * (slot.modelData.byModel[modelData] ?? 0) / slot.modelData.out : 0
++                                                color: root.modelColour(modelData)
++                                                topLeftRadius: index === 0 ? bar.r : 0
++                                                topRightRadius: index === 0 ? bar.r : 0
++                                                bottomLeftRadius: index === bar.segs.length - 1 ? bar.r : 0
++                                                bottomRightRadius: index === bar.segs.length - 1 ? bar.r : 0
++                                            }
++                                        }
++                                    }
++
++                                    Behavior on height {
++                                        Anim {}
++                                    }
++
++                                    Behavior on opacity {
++                                        Anim {}
++                                    }
++                                }
++
++                                StyledText {
++                                    anchors.horizontalCenter: parent.horizontalCenter
++                                    anchors.bottom: parent.bottom
++                                    visible: root.range <= 14 || slot.index % 3 === (root.days.length - 1) % 3
++                                    text: root.range === 7 ? root.day(slot.modelData.day, "ddd d") : root.range === 14 ? slot.modelData.label + " " + slot.modelData.dom : slot.modelData.dom
++                                    color: slot.isToday ? Colours.palette.m3primary : slot.modelData.weekend ? Colours.palette.m3outline : Colours.palette.m3onSurfaceVariant
++                                    font.family: Tokens.font.label.small.family
++                                    font.pointSize: Tokens.font.label.small.pointSize
++                                    font.weight: slot.isToday ? Font.Bold : Font.Normal
++                                }
++
++                                MouseArea {
++                                    anchors.fill: parent
++                                    hoverEnabled: true
++                                    onEntered: root.hoverIndex = slot.index
++                                    onExited: {
++                                        if (root.hoverIndex === slot.index)
++                                            root.hoverIndex = -1;
++                                    }
++                                }
++                            }
++                        }
++
++                        // moyenne
++                        Item {
++                            visible: root.periodAvg > 0
++                            x: chart.axisW
++                            width: chart.width - chart.axisW
++                            y: Math.max(0, chart.plotH - chart.plotH * Math.min(1, root.periodAvg / root.gridTop))
++
++                            Row {
++                                spacing: 4
++
++                                Repeater {
++                                    model: Math.max(0, Math.floor((chart.width - chart.axisW) / 8))
++
++                                    Rectangle {
++                                        width: 4
++                                        height: 1.5
++                                        color: Colours.palette.m3tertiary
++                                        opacity: 0.8
++                                    }
++                                }
++                            }
++
++                            StyledText {
++                                x: -chart.axisW
++                                width: chart.axisW - Tokens.spacing.small
++                                horizontalAlignment: Text.AlignRight
++                                anchors.verticalCenter: parent.top
++                                text: "moy."
++                                color: Colours.palette.m3tertiary
++                                font: Tokens.font.label.small
++                            }
++
++                            Behavior on y {
++                                Anim {}
++                            }
++                        }
++
++                        // infobulle
++                        StyledRect {
++                            id: tip
++
++                            readonly property var d: root.hoverIndex >= 0 && root.hoverIndex < root.days.length ? root.days[root.hoverIndex] : null
++
++                            visible: d !== null
++                            z: 10
++                            implicitWidth: tipCol.implicitWidth + Tokens.padding.medium * 2
++                            implicitHeight: tipCol.implicitHeight + Tokens.padding.small * 2
++                            radius: Tokens.rounding.medium
++                            color: Colours.palette.m3surfaceContainerHighest
++                            border.width: 1
++                            border.color: Colours.palette.m3outlineVariant
++                            x: Math.max(0, Math.min(chart.width - width, chart.axisW + (root.hoverIndex + 0.5) * chart.slotW - width / 2))
++                            y: Math.max(0, chart.plotH - (d && d.out > 0 ? chart.plotH * d.out / root.gridTop : 0) - height - 8)
++
++                            ColumnLayout {
++                                id: tipCol
++
++                                anchors.centerIn: parent
++                                spacing: 2
++
++                                StyledText {
++                                    text: tip.d ? root.day(tip.d.day, "dddd d MMMM") : ""
++                                    font: Tokens.font.label.large
++                                }
++
++                                StyledText {
++                                    text: tip.d ? root.fmt(tip.d.out) + " générés · " + root.fmt(tip.d.total) + " au total" : ""
++                                    color: Colours.palette.m3onSurfaceVariant
++                                    font: Tokens.font.body.small
++                                }
++
++                                Repeater {
++                                    model: ScriptModel {
++                                        values: tip.d ? Object.keys(tip.d.byModel).filter(k => tip.d.byModel[k] > 0) : []
++                                    }
++
++                                    Row {
++                                        id: tipRow
++
++                                        required property string modelData
++
++                                        spacing: Tokens.spacing.small
++
++                                        Rectangle {
++                                            anchors.verticalCenter: parent.verticalCenter
++                                            width: 8
++                                            height: 8
++                                            radius: 4
++                                            color: root.modelColour(tipRow.modelData)
++                                        }
++
++                                        StyledText {
++                                            text: tipRow.modelData + "  " + root.fmt(tip.d?.byModel[tipRow.modelData] ?? 0)
++                                            color: Colours.palette.m3onSurfaceVariant
++                                            font: Tokens.font.body.small
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                    }
++
++                    // légende = répartition des modèles
++                    RowLayout {
++                        Layout.fillWidth: true
++                        spacing: Tokens.spacing.large
++
++                        Repeater {
++                            model: ScriptModel {
++                                values: root.s?.models ?? []
++                            }
++
++                            Row {
++                                id: legendRow
++
++                                required property var modelData
++
++                                spacing: Tokens.spacing.small
++
++                                Rectangle {
++                                    anchors.verticalCenter: parent.verticalCenter
++                                    width: 10
++                                    height: 10
++                                    radius: 3
++                                    color: root.modelColour(legendRow.modelData.name)
++                                }
++
++                                StyledText {
++                                    text: legendRow.modelData.name
++                                    font: Tokens.font.body.small
++                                }
++
++                                StyledText {
++                                    text: Math.round(legendRow.modelData.share * 100) + " %"
++                                    color: Colours.palette.m3onSurfaceVariant
++                                    font: Tokens.font.body.small
++                                }
++                            }
++                        }
++
++                    }
++                }
++            }
++        }
++
++        // ================================================================ dernières conversations
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.medium
++
++            Repeater {
++                model: ScriptModel {
++                    values: (root.s?.recent ?? []).slice(0, 3)
++                    objectProp: "id"
++                }
++
++                StyledRect {
++                    id: conv
++
++                    required property var modelData
++                    required property int index
++
++                    Layout.fillWidth: true
++                    Layout.preferredWidth: 1
++                    implicitHeight: convRow.implicitHeight + Tokens.padding.medium * 2
++                    radius: Tokens.rounding.large
++                    color: Colours.tPalette.m3surfaceContainer
++
++                    StateLayer {
++                        radius: conv.radius
++                        onClicked: root.resume(conv.modelData.id, conv.modelData.cwd)
++                    }
++
++                    RowLayout {
++                        id: convRow
++
++                        anchors.fill: parent
++                        anchors.margins: Tokens.padding.medium
++                        spacing: Tokens.spacing.medium
++
++                        StyledRect {
++                            implicitWidth: 36
++                            implicitHeight: 36
++                            radius: Tokens.rounding.full
++                            color: conv.index === 0 ? Colours.palette.m3primaryContainer : Colours.palette.m3surfaceContainerHighest
++
++                            MaterialIcon {
++                                anchors.centerIn: parent
++                                text: conv.index === 0 ? "chat" : "history"
++                                color: conv.index === 0 ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurfaceVariant
++                            }
++                        }
++
++                        ColumnLayout {
++                            Layout.fillWidth: true
++                            spacing: 0
++
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: conv.modelData.title
++                                elide: Text.ElideRight
++                            }
++
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: root.ago(conv.modelData.end) + " · " + conv.modelData.msgs + " msg" + (conv.modelData.cost >= 0.01 ? " · " + conv.modelData.cost.toFixed(2) + " $" : "")
++                                color: Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.body.small
++                                elide: Text.ElideRight
++                            }
++                        }
++
++                        MaterialIcon {
++                            text: "play_arrow"
++                            color: Colours.palette.m3onSurfaceVariant
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // ================================================================ composants
++    component Quota: ColumnLayout {
++        id: quota
++
++        required property string icon
++        required property string title
++        required property real pct
++        required property real resets
++        readonly property color tone: pct >= 90 ? Colours.palette.m3error : pct >= 75 ? Colours.palette.m3tertiary : Colours.palette.m3primary
++
++        Layout.fillWidth: true
++        spacing: Tokens.spacing.small
++
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.small
++
++            MaterialIcon {
++                text: quota.icon
++                color: quota.tone
++            }
++
++            StyledText {
++                text: quota.title
++                font: Tokens.font.title.small
++            }
++
++            StyledText {
++                text: Math.round(quota.pct) + " %"
++                color: quota.tone
++                font: Tokens.font.title.small
++            }
++
++            StyledText {
++                Layout.fillWidth: true
++                horizontalAlignment: Text.AlignRight
++                elide: Text.ElideLeft
++                text: quota.resets > 0 ? (quota.resets - root.now < 6 * 3600 ? "↻ " + root.until(quota.resets) : "↻ " + new Date(quota.resets * 1000).toLocaleString(Qt.locale("fr_FR"), "ddd HH:mm")) : ""
++                color: Colours.palette.m3onSurfaceVariant
++                font: Tokens.font.body.small
++            }
++        }
++
++        StyledProgressBar {
++            Layout.fillWidth: true
++            value: Math.min(1, quota.pct / 100)
++            fgColour: quota.tone
++        }
++    }
++
++    component Card: StyledRect {
++        default property alias content: cardBody.data
++
++        implicitHeight: cardBody.implicitHeight + Tokens.padding.large * 2
++        radius: Tokens.rounding.large
++        color: Colours.tPalette.m3surfaceContainer
++
++        ColumnLayout {
++            id: cardBody
++
++            anchors.fill: parent
++            anchors.margins: Tokens.padding.large
++            spacing: 0
++        }
++    }
++
++    component IconBtn: Item {
++        id: btn
++
++        required property string icon
++        signal clicked
++
++        implicitWidth: btnIcon.implicitHeight + Tokens.padding.small * 2
++        implicitHeight: implicitWidth
++
++        StateLayer {
++            radius: Tokens.rounding.full
++            onClicked: btn.clicked()
++        }
++
++        MaterialIcon {
++            id: btnIcon
++
++            anchors.centerIn: parent
++            text: btn.icon
++        }
++    }
++
++    component Stat: StyledRect {
++        id: stat
++
++        required property string icon
++        required property string value
++        required property string label
++
++        Layout.fillWidth: true
++        Layout.preferredWidth: 1
++        implicitHeight: statCol.implicitHeight + Tokens.padding.medium * 2
++        radius: Tokens.rounding.large
++        color: Colours.tPalette.m3surfaceContainer
++
++        ColumnLayout {
++            id: statCol
++
++            anchors.fill: parent
++            anchors.margins: Tokens.padding.medium
++            anchors.leftMargin: Tokens.padding.large
++            spacing: 0
++
++            MaterialIcon {
++                text: stat.icon
++                color: Colours.palette.m3primary
++            }
++
++            StyledText {
++                Layout.topMargin: Tokens.spacing.small
++                text: stat.value
++                font: Tokens.font.title.large
++            }
++
++            StyledText {
++                Layout.fillWidth: true
++                text: stat.label
++                color: Colours.palette.m3onSurfaceVariant
++                font: Tokens.font.body.small
++                elide: Text.ElideRight
++            }
++        }
++    }
++
++    component Chip: StyledRect {
++        id: chip
++
++        required property string icon
++        required property string text
++
++        visible: text !== ""
++        implicitWidth: chipRow.implicitWidth + Tokens.padding.medium * 2
++        implicitHeight: chipRow.implicitHeight + Tokens.padding.extraSmall * 2
++        radius: Tokens.rounding.full
++        color: Colours.palette.m3surfaceContainerHighest
++
++        Row {
++            id: chipRow
++
++            anchors.centerIn: parent
++            spacing: Tokens.spacing.small
++
++            MaterialIcon {
++                anchors.verticalCenter: parent.verticalCenter
++                text: chip.icon
++                color: Colours.palette.m3primary
++            }
++
++            StyledText {
++                anchors.verticalCenter: parent.verticalCenter
++                text: chip.text
++                font: Tokens.font.body.small
++            }
++        }
++    }
++}
+--- a/services/ClaudeStats.qml
++++ b/services/ClaudeStats.qml
+@@ -0,0 +1,47 @@
++pragma Singleton
++
++import QtQuick
++import Quickshell
++import Quickshell.Io
++
++// Statistiques Claude Code (bin/claude-stats), gardées entre deux ouvertures du dashboard :
++// l'onglet « Claude » s'affiche tout de suite avec les dernières données, rafraîchies en
++// arrière-plan. Rien ne tourne quand l'onglet n'est pas affiché.
++Singleton {
++    id: root
++
++    property var data: null
++    property real fetched: 0 // ms
++    // onglets ouverts qui affichent les données
++    property int users: 0
++
++    // force : même si les données ont moins de 20 s
++    function refresh(force: bool): void {
++        if (stats.running || (!force && Date.now() - fetched < 20000))
++            return;
++        stats.running = true;
++    }
++
++    Timer {
++        interval: 30000
++        running: root.users > 0
++        repeat: true
++        onTriggered: root.refresh(true)
++    }
++
++    Process {
++        id: stats
++
++        command: [Quickshell.env("HOME") + "/.config/caelestia/bin/claude-stats"]
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    root.data = JSON.parse(text);
++                    root.fetched = Date.now();
++                } catch (e) {
++                    console.warn("claude-stats:", e);
++                }
++            }
++        }
++    }
++}

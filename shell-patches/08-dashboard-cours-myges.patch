@@ -1,0 +1,2430 @@
+--- a/modules/dashboard/Content.qml
++++ b/modules/dashboard/Content.qml
+@@ -53,6 +53,12 @@
+                 iconName: "auto_awesome",
+                 text: "Claude",
+                 enabled: true
++            },
++            {
++                component: coursComponent,
++                iconName: "school",
++                text: "Cours",
++                enabled: true
+             }
+         ];
+         return allTabs.filter(tab => tab.enabled);
+@@ -206,6 +212,12 @@
+                 ClaudeTab {}
+             }
+ 
++            Component {
++                id: coursComponent
++
++                CoursTab {}
++            }
++
+             Behavior on contentX {
+                 Anim {}
+             }
+--- a/modules/Shortcuts.qml
++++ b/modules/Shortcuts.qml
+@@ -160,6 +160,23 @@
+         target: "claude"
+     }
+ 
++    // Onglet « Cours » (MyGES, juste après Claude) : ouvre / ferme
++    IpcHandler {
++        function open(): void {
++            const s = ShellState.forActive();
++            const tab = LocalSend.tabIndex() + 2;
++            if (s.dashboard && s.dashboardTab === tab) {
++                s.dashboard = false;
++                return;
++            }
++            s.dashboardTab = tab;
++            s.dashboard = true;
++        }
++
++        target: "myges"
++        Component.onCompleted: MyGES.start() // emploi du temps en mémoire + rappels avant les cours
++    }
++
+     IpcHandler {
+         function open(): void {
+             WindowFactory.create();
+--- a/modules/dashboard/CoursTab.qml
++++ b/modules/dashboard/CoursTab.qml
+@@ -0,0 +1,2061 @@
++pragma ComponentBehavior: Bound
++
++import QtQuick
++import QtQuick.Layouts
++import Quickshell
++import Caelestia.Config
++import qs.components
++import qs.components.controls
++import qs.components.containers
++import qs.services
++
++// Onglet « Cours » : emploi du temps MyGES. Les données viennent du service MyGES
++// (bin/myges), gardées entre deux ouvertures du dashboard.
++Item {
++    id: root
++
++    readonly property var fr: Qt.locale("fr_FR")
++
++    // état
++    readonly property bool configured: MyGES.configured || !MyGES.checked
++    readonly property string user: MyGES.user
++    property string view: MyGES.lastView // day | week | month | grades
++    property date cursor: new Date()
++    property real now: Date.now() / 1000
++    readonly property var store: MyGES.store
++    readonly property var upcoming: MyGES.upcoming
++    readonly property var grades: MyGES.grades
++    property var selected: null
++    property string query: ""
++    readonly property bool loading: MyGES.loading
++
++    readonly property var range: rangeFor(view, cursor)
++    readonly property string rangeKey: range[0] + "_" + range[1]
++    readonly property var res: store[rangeKey] ?? null
++    readonly property var events: filter(res?.data ?? [])
++    readonly property var upEvents: upcoming?.data ?? []
++    readonly property string error: res?.error ?? upcoming?.error ?? ""
++
++    // semaine affichée
++    readonly property date weekStart: monday(cursor)
++    readonly property var weekDays: {
++        const all = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(weekStart, i));
++        return all.filter((d, i) => i < 5 || eventsOn(d).length > 0);
++    }
++    readonly property var hourSpan: {
++        let a = 8, b = 19; // la journée s'arrête à 19 h au plus tard
++        for (const e of events) {
++            const s = new Date(e.start * 1000), t = new Date(e.end * 1000);
++            if (s >= weekStart && s < addDays(weekStart, 7)) {
++                a = Math.min(a, s.getHours());
++            }
++        }
++        return [Math.max(0, a), Math.min(24, b)];
++    }
++    readonly property real weekHours: events.filter(e => e.start * 1000 >= weekStart.getTime() && e.start * 1000 < addDays(weekStart, 7).getTime()).reduce((a, e) => a + (e.end - e.start) / 3600, 0)
++
++    // prochain cours / en cours
++    readonly property var current: upEvents.find(e => e.start <= now && e.end > now) ?? null
++    readonly property var next: upEvents.find(e => e.start > now) ?? null
++    readonly property var todayEvents: upEvents.filter(e => sameDay(new Date(e.start * 1000), new Date(now * 1000)))
++    readonly property var exams: upEvents.filter(e => e.kind === "exam" && e.end > now).slice(0, 4)
++
++    implicitWidth: 1000
++    implicitHeight: layout.implicitHeight + Tokens.padding.large * 2
++
++    // ---------------------------------------------------------------- dates
++    function sod(d: date): date {
++        return new Date(d.getFullYear(), d.getMonth(), d.getDate());
++    }
++    function addDays(d: date, n: int): date {
++        return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
++    }
++    function monday(d: date): date {
++        return addDays(sod(d), -((d.getDay() + 6) % 7));
++    }
++    function sameDay(a: date, b: date): bool {
++        return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
++    }
++    function iso(d: date): string {
++        return Qt.formatDate(d, "yyyy-MM-dd");
++    }
++    function rangeFor(v: string, c: date): var {
++        if (v === "month") {
++            const m0 = monday(new Date(c.getFullYear(), c.getMonth(), 1));
++            return [iso(m0), iso(addDays(m0, 41))];
++        }
++        const w = monday(c);
++        return [iso(w), iso(addDays(w, 6))];
++    }
++    function eventsOn(d: date): var {
++        return events.filter(e => sameDay(new Date(e.start * 1000), d));
++    }
++    function hm(t: real): string {
++        return Qt.formatTime(new Date(t * 1000), "HH:mm");
++    }
++    function dur(s: real): string {
++        const m = Math.round(s / 60);
++        const h = Math.floor(m / 60);
++        return h > 0 ? h + " h" + (m % 60 ? " " + String(m % 60).padStart(2, "0") : "") : m + " min";
++    }
++    function fmtDay(d: date, f: string): string {
++        return d.toLocaleDateString(fr, f);
++    }
++    function cap(s: string): string {
++        return s.charAt(0).toUpperCase() + s.slice(1);
++    }
++    function relDay(t: real): string {
++        const d = sod(new Date(t * 1000)), today = sod(new Date(now * 1000));
++        const n = Math.round((d - today) / 86400000);
++        return n === 0 ? "aujourd'hui" : n === 1 ? "demain" : n < 7 ? fmtDay(d, "dddd") : fmtDay(d, "ddd d MMM");
++    }
++    function until(t: real): string {
++        const s = Math.max(0, t - now);
++        if (s < 3600)
++            return Math.max(1, Math.round(s / 60)) + " min";
++        if (s < 86400)
++            return Math.floor(s / 3600) + " h " + String(Math.floor(s % 3600 / 60)).padStart(2, "0");
++        return Math.round(s / 86400) + " j";
++    }
++
++    // ---------------------------------------------------------------- présentation
++    readonly property list<real> hues: [0.60, 0.55, 0.95, 0.08, 0.65, 0.52, 0.12]
++    function colour(e: var): color {
++        if (e.kind === "exam")
++            return Colours.palette.m3error;
++        let h = 0;
++        for (const c of e.subject)
++            h = (h * 31 + c.charCodeAt(0)) >>> 0;
++        return Qt.hsla(hues[h % hues.length], Colours.light ? 0.65 : 0.75, Colours.light ? 0.42 : 0.72, 1);
++    }
++    function where(e: var): string {
++        if (e.remote)
++            return "Distanciel";
++        return [e.rooms.join(", "), e.campus].filter(x => x).join(" · ") || "Salle non précisée";
++    }
++    function filter(list: var): var {
++        const q = query.trim().toLowerCase();
++        if (!q)
++            return list;
++        return list.filter(e => [e.name, e.subject, e.teacher, e.type, e.rooms.join(" "), e.campus].join(" ").toLowerCase().includes(q));
++    }
++    // colonnes pour les cours qui se chevauchent
++    function lanes(list: var): var {
++        const out = [];
++        let group = [], end = 0;
++        const flush = () => {
++            const cols = [];
++            for (const e of group) {
++                let i = cols.findIndex(c => c <= e.start);
++                if (i < 0) {
++                    i = cols.length;
++                    cols.push(0);
++                }
++                cols[i] = e.end;
++                out.push({
++                    e: e,
++                    lane: i
++                });
++            }
++            for (const o of out.slice(out.length - group.length))
++                o.lanes = cols.length;
++            group = [];
++        };
++        for (const e of list) {
++            if (group.length && e.start >= end)
++                flush();
++            group.push(e);
++            end = Math.max(end, e.end);
++        }
++        flush();
++        return out;
++    }
++
++    // ---------------------------------------------------------------- navigation
++    function shift(n: int): void {
++        const c = cursor;
++        cursor = view === "month" ? new Date(c.getFullYear(), c.getMonth() + n, 1) : addDays(c, n * (view === "day" ? 1 : 7));
++    }
++    function today(): void {
++        cursor = new Date();
++    }
++
++    // ---------------------------------------------------------------- données
++    function load(force: bool): void {
++        MyGES.load(range[0], range[1], force);
++    }
++    function refresh(force: bool): void {
++        now = Date.now() / 1000;
++        load(force);
++        MyGES.refreshUpcoming(force, false);
++        if (view === "grades" || grades)
++            MyGES.refreshGrades(force);
++    }
++
++    onRangeKeyChanged: if (!store[rangeKey] || store[rangeKey].error)
++        load(false)
++    onViewChanged: {
++        MyGES.lastView = view;
++        selected = null;
++        if (view === "grades" && !grades)
++            MyGES.refreshGrades(false);
++    }
++    // À l'ouverture : les données en mémoire s'affichent tout de suite ; on ne relance
++    // le script que pour ce qui manque ou date de plus de 5 min
++    Component.onCompleted: {
++        MyGES.users++;
++        MyGES.start();
++        if (!store[rangeKey] || store[rangeKey].error)
++            load(false);
++        if (Date.now() - MyGES.upcomingAt > 300000)
++            MyGES.refreshUpcoming(false, false);
++        if (view === "grades" && !grades)
++            MyGES.refreshGrades(false);
++    }
++    Component.onDestruction: MyGES.users--
++
++    Connections {
++        target: MyGES
++
++        // connexion réussie (ou statut connu après coup) : charge la vue affichée
++        function onConfiguredChanged(): void {
++            if (MyGES.configured)
++                root.load(false);
++        }
++    }
++
++    Timer {
++        interval: 30000
++        running: true
++        repeat: true
++        onTriggered: {
++            root.now = Date.now() / 1000;
++            if (++count % 10 === 0) // toutes les 5 min (le script garde un cache de 15 min)
++                root.refresh(false);
++        }
++        property int count
++    }
++
++    // ================================================================ connexion
++    Loader {
++        anchors.centerIn: parent
++        active: !root.configured
++        visible: active
++        z: 5
++
++        sourceComponent: StyledRect {
++            implicitWidth: 380
++            implicitHeight: loginCol.implicitHeight + Tokens.padding.extraLarge * 2
++            radius: Tokens.rounding.extraLarge
++            color: Colours.tPalette.m3surfaceContainer
++
++            ColumnLayout {
++                id: loginCol
++
++                anchors.fill: parent
++                anchors.margins: Tokens.padding.extraLarge
++                spacing: Tokens.spacing.medium
++
++                StyledRect {
++                    Layout.alignment: Qt.AlignHCenter
++                    implicitWidth: 56
++                    implicitHeight: 56
++                    radius: Tokens.rounding.full
++                    color: Colours.palette.m3primaryContainer
++
++                    MaterialIcon {
++                        anchors.centerIn: parent
++                        text: "school"
++                        color: Colours.palette.m3onPrimaryContainer
++                        fontStyle: Tokens.font.icon.large
++                    }
++                }
++
++                StyledText {
++                    Layout.alignment: Qt.AlignHCenter
++                    text: "Connexion à MyGES"
++                    font: Tokens.font.title.large
++                }
++
++                StyledText {
++                    Layout.fillWidth: true
++                    horizontalAlignment: Text.AlignHCenter
++                    wrapMode: Text.WordWrap
++                    text: "Mêmes identifiants que sur myges.fr. Le mot de passe est rangé dans le trousseau du système, jamais dans un fichier."
++                    color: Colours.palette.m3onSurfaceVariant
++                    font: Tokens.font.body.small
++                }
++
++                StyledTextField {
++                    id: userField
++
++                    Layout.fillWidth: true
++                    Layout.topMargin: Tokens.spacing.small
++                    placeholderText: "Identifiant"
++                    leadingIcon: "person"
++                    text: root.user
++                    onAccepted: passField.forceActiveFocus()
++                    Component.onCompleted: forceActiveFocus()
++                }
++
++                StyledTextField {
++                    id: passField
++
++                    Layout.fillWidth: true
++                    placeholderText: "Mot de passe"
++                    leadingIcon: "key"
++                    echoMode: TextInput.Password
++                    onAccepted: loginBtn.go()
++                }
++
++                StyledText {
++                    Layout.fillWidth: true
++                    visible: MyGES.loginError !== ""
++                    text: MyGES.loginError
++                    color: Colours.palette.m3error
++                    font: Tokens.font.body.small
++                    wrapMode: Text.WordWrap
++                }
++
++                StyledRect {
++                    id: loginBtn
++
++                    function go(): void {
++                        if (MyGES.loggingIn || !userField.text.trim() || !passField.text)
++                            return;
++                        MyGES.login(userField.text.trim(), passField.text);
++                        passField.text = "";
++                    }
++
++                    Layout.fillWidth: true
++                    implicitHeight: 44
++                    radius: Tokens.rounding.full
++                    color: Colours.palette.m3primary
++
++                    StateLayer {
++                        radius: loginBtn.radius
++                        color: Colours.palette.m3onPrimary
++                        onClicked: loginBtn.go()
++                    }
++
++                    StyledText {
++                        anchors.centerIn: parent
++                        text: MyGES.loggingIn ? "Connexion…" : "Se connecter"
++                        color: Colours.palette.m3onPrimary
++                        font: Tokens.font.title.small
++                    }
++                }
++            }
++        }
++    }
++
++    // ================================================================ contenu
++    ColumnLayout {
++        id: layout
++
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.top: parent.top
++        anchors.margins: Tokens.padding.large
++        spacing: Tokens.spacing.large
++        opacity: root.configured ? 1 : 0.08
++        enabled: root.configured
++
++        // ------------------------------------------------ en-tête
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.medium
++
++            StyledRect {
++                implicitWidth: 44
++                implicitHeight: 44
++                radius: Tokens.rounding.full
++                color: Colours.palette.m3primaryContainer
++
++                MaterialIcon {
++                    anchors.centerIn: parent
++                    text: "school"
++                    color: Colours.palette.m3onPrimaryContainer
++                    fontStyle: Tokens.font.icon.large
++                }
++            }
++
++            ColumnLayout {
++                Layout.fillWidth: true
++                spacing: 0
++
++                StyledText {
++                    Layout.fillWidth: true
++                    elide: Text.ElideRight
++                    text: {
++                        const c = root.cursor;
++                        if (root.view === "grades")
++                            return "Notes & absences";
++                        if (root.view === "month")
++                            return root.cap(root.fmtDay(c, "MMMM yyyy"));
++                        if (root.view === "day")
++                            return root.cap(root.fmtDay(c, "ddd d MMM"));
++                        const w = root.weekStart, e = root.addDays(w, 6);
++                        return (w.getMonth() === e.getMonth() ? w.getDate() : root.fmtDay(w, "d MMM")) + " – " + root.fmtDay(e, "d MMM");
++                    }
++                    font: Tokens.font.title.large
++                }
++
++                StyledText {
++                    Layout.fillWidth: true
++                    elide: Text.ElideRight
++                    color: root.error ? Colours.palette.m3error : Colours.palette.m3onSurfaceVariant
++                    font: Tokens.font.body.small
++                    text: {
++                        if (root.error && !root.res?.data)
++                            return root.error;
++                        if (root.view === "grades")
++                            return root.grades?.data?.year ? "Année " + root.grades.data.year + "–" + (root.grades.data.year + 1) + (root.grades.stale ? " · hors ligne" : "") : root.grades?.error ?? "Chargement…";
++                        if (!root.res)
++                            return "Chargement…";
++                        const n = root.view === "day" ? root.eventsOn(root.cursor) : root.events;
++                        const h = n.reduce((a, e) => a + (e.end - e.start), 0);
++                        const parts = [n.length + (n.length > 1 ? " créneaux" : " créneau"), root.dur(h) + " de cours"];
++                        if (root.query)
++                            parts.unshift("filtre « " + root.query + " »");
++                        if (root.res.stale)
++                            parts.push("hors ligne, données du " + new Date(root.res.fetched * 1000).toLocaleString(root.fr, "d MMM HH:mm"));
++                        return parts.join(" · ");
++                    }
++                }
++            }
++
++            // examens à venir
++            StyledRect {
++                id: examPill
++
++                readonly property var e: root.exams[0] ?? null
++                readonly property int days: e ? Math.round((root.sod(new Date(e.start * 1000)) - root.sod(new Date(root.now * 1000))) / 86400000) : 0
++
++                visible: !!e
++                implicitWidth: exRow2.implicitWidth + Tokens.padding.medium * 2
++                implicitHeight: exRow2.implicitHeight + Tokens.padding.small * 2
++                radius: Tokens.rounding.full
++                color: days <= 3 ? Colours.palette.m3errorContainer : Qt.alpha(Colours.palette.m3error, 0.14)
++
++                StateLayer {
++                    radius: examPill.radius
++                    onClicked: root.selected = examPill.e
++                }
++
++                Row {
++                    id: exRow2
++
++                    anchors.centerIn: parent
++                    spacing: Tokens.spacing.small
++
++                    MaterialIcon {
++                        anchors.verticalCenter: parent.verticalCenter
++                        text: "assignment_late"
++                        color: examPill.days <= 3 ? Colours.palette.m3onErrorContainer : Colours.palette.m3error
++                        fontStyle: Tokens.font.icon.small
++                    }
++                    StyledText {
++                        anchors.verticalCenter: parent.verticalCenter
++                        text: (examPill.days === 0 ? "Examen aujourd'hui" : "Examen J-" + examPill.days) + (root.exams.length > 1 ? "  +" + (root.exams.length - 1) : "")
++                        color: examPill.days <= 3 ? Colours.palette.m3onErrorContainer : Colours.palette.m3error
++                        font: Tokens.font.label.large
++                    }
++                }
++            }
++
++            // vues (onglets texte)
++            Row {
++                spacing: 2
++
++                Repeater {
++                    model: [["day", "Jour"], ["week", "Semaine"], ["month", "Mois"], ["grades", "Notes"]]
++
++                    Item {
++                        id: vt
++
++                        required property var modelData
++                        readonly property bool on: root.view === modelData[0]
++
++                        implicitWidth: vtTxt.implicitWidth + Tokens.padding.medium * 2
++                        implicitHeight: vtTxt.implicitHeight + Tokens.padding.small * 2 + 4
++
++                        StateLayer {
++                            radius: Tokens.rounding.small
++                            onClicked: root.view = vt.modelData[0]
++                        }
++
++                        StyledText {
++                            id: vtTxt
++
++                            anchors.centerIn: parent
++                            anchors.verticalCenterOffset: -2
++                            text: vt.modelData[1]
++                            color: vt.on ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++                            font.family: Tokens.font.label.large.family
++                            font.pointSize: Tokens.font.label.large.pointSize
++                            font.weight: vt.on ? Font.Bold : Font.Normal
++                        }
++
++                        Rectangle {
++                            anchors.horizontalCenter: parent.horizontalCenter
++                            anchors.bottom: parent.bottom
++                            width: vt.on ? vtTxt.implicitWidth : 0
++                            height: 3
++                            radius: 2
++                            color: Colours.palette.m3primary
++
++                            Behavior on width {
++                                Anim {}
++                            }
++                        }
++                    }
++                }
++            }
++
++            IconBtn {
++                icon: root.loading ? "hourglass_top" : "refresh"
++                onClicked: root.refresh(true)
++            }
++
++            IconBtn {
++                icon: "open_in_new"
++                onClicked: Quickshell.execDetached(["xdg-open", "https://myges.fr/student/planning-calendar"])
++            }
++
++            IconBtn {
++                icon: "logout"
++                onClicked: MyGES.logout()
++            }
++        }
++
++        // ------------------------------------------------ corps
++        RowLayout {
++            Layout.fillWidth: true
++            Layout.preferredHeight: 540
++            spacing: Tokens.spacing.large
++
++            // ======== colonne gauche : la journée
++            StyledRect {
++                id: dayCard
++
++                readonly property var list: root.todayEvents
++                readonly property bool done: list.length > 0 && list[list.length - 1].end <= root.now
++
++                Layout.preferredWidth: 290
++                Layout.maximumWidth: 290
++                Layout.fillHeight: true
++                radius: Tokens.rounding.large
++                color: Colours.tPalette.m3surfaceContainer
++
++                ColumnLayout {
++                    anchors.fill: parent
++                    anchors.margins: Tokens.padding.large
++                    spacing: Tokens.spacing.small
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        spacing: Tokens.spacing.small
++
++                        ColumnLayout {
++                            Layout.fillWidth: true
++                            spacing: 0
++
++                            StyledText {
++                                text: "Aujourd'hui"
++                                font: Tokens.font.title.medium
++                            }
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: root.cap(root.fmtDay(new Date(root.now * 1000), "dddd d MMMM"))
++                                color: Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.body.small
++                                elide: Text.ElideRight
++                            }
++                        }
++
++                        StyledRect {
++                            visible: dayCard.list.length > 0
++                            implicitWidth: totTxt.implicitWidth + Tokens.padding.medium * 2
++                            implicitHeight: totTxt.implicitHeight + Tokens.padding.extraSmall * 2
++                            radius: Tokens.rounding.full
++                            color: Colours.palette.m3primaryContainer
++
++                            StyledText {
++                                id: totTxt
++
++                                anchors.centerIn: parent
++                                text: root.dur(dayCard.list.reduce((a, e) => a + e.end - e.start, 0))
++                                color: Colours.palette.m3onPrimaryContainer
++                                font: Tokens.font.label.large
++                            }
++                        }
++                    }
++
++                    StyledFlickable {
++                        id: todayFlick
++
++                        Layout.fillWidth: true
++                        Layout.fillHeight: true
++                        Layout.topMargin: Tokens.spacing.small
++                        clip: true
++                        contentHeight: todayCol.implicitHeight
++                        flickableDirection: Flickable.VerticalFlick
++
++                        ColumnLayout {
++                            id: todayCol
++
++                            width: todayFlick.width
++                            spacing: 0
++
++                            Repeater {
++                                model: dayCard.list
++
++                                ColumnLayout {
++                                    id: tItem
++
++                                    required property var modelData
++                                    required property int index
++                                    readonly property var prev: index > 0 ? dayCard.list[index - 1] : null
++                                    readonly property real gap: prev ? modelData.start - prev.end : 0
++                                    readonly property bool past: modelData.end <= root.now
++                                    readonly property bool live: modelData.start <= root.now && modelData.end > root.now
++                                    readonly property color c: root.colour(modelData)
++
++                                    Layout.fillWidth: true
++                                    spacing: 0
++
++                                    RowLayout {
++                                        Layout.fillWidth: true
++                                        Layout.leftMargin: 6
++                                        visible: tItem.gap >= 15 * 60
++                                        implicitHeight: 22
++                                        spacing: Tokens.spacing.small
++
++                                        MaterialIcon {
++                                            text: tItem.gap >= 3600 && new Date((tItem.prev?.end ?? 0) * 1000).getHours() <= 13 ? "restaurant" : "coffee"
++                                            color: Colours.palette.m3onSurfaceVariant
++                                            fontStyle: Tokens.font.icon.small
++                                        }
++                                        StyledText {
++                                            Layout.fillWidth: true
++                                            text: "Pause · " + root.dur(tItem.gap)
++                                            color: Colours.palette.m3onSurfaceVariant
++                                            font: Tokens.font.label.small
++                                        }
++                                    }
++
++                                    StyledRect {
++                                        id: tCard
++
++                                        Layout.fillWidth: true
++                                        Layout.topMargin: tItem.index > 0 && tItem.gap < 15 * 60 ? Tokens.spacing.extraSmall : 0
++                                        implicitHeight: tCol.implicitHeight + Tokens.padding.small * 2
++                                        radius: Tokens.rounding.medium
++                                        color: Qt.alpha(tItem.c, tItem.live ? 0.24 : 0.12)
++                                        border.width: tItem.live ? 1.5 : 0
++                                        border.color: tItem.c
++                                        opacity: tItem.past ? 0.5 : 1
++
++                                        StateLayer {
++                                            radius: tCard.radius
++                                            onClicked: root.selected = tItem.modelData
++                                        }
++
++                                        Rectangle {
++                                            y: Tokens.padding.small
++                                            width: 3
++                                            height: parent.height - Tokens.padding.small * 2
++                                            radius: 2
++                                            color: tItem.c
++                                        }
++
++                                        ColumnLayout {
++                                            id: tCol
++
++                                            anchors.left: parent.left
++                                            anchors.right: parent.right
++                                            anchors.top: parent.top
++                                            anchors.margins: Tokens.padding.small
++                                            anchors.leftMargin: Tokens.padding.medium + 4
++                                            spacing: 0
++
++                                            RowLayout {
++                                                Layout.fillWidth: true
++                                                spacing: Tokens.spacing.small
++
++                                                StyledText {
++                                                    text: root.hm(tItem.modelData.start) + " – " + root.hm(tItem.modelData.end)
++                                                    color: tItem.c
++                                                    font: Tokens.font.label.large
++                                                }
++                                                Item {
++                                                    Layout.fillWidth: true
++                                                }
++                                                StyledText {
++                                                    text: tItem.live ? "fin dans " + root.until(tItem.modelData.end) : tItem.past ? "terminé" : "dans " + root.until(tItem.modelData.start)
++                                                    color: Colours.palette.m3onSurfaceVariant
++                                                    font: Tokens.font.label.small
++                                                }
++                                            }
++                                            StyledText {
++                                                Layout.fillWidth: true
++                                                text: (tItem.modelData.kind === "exam" ? "⚑ " : "") + tItem.modelData.name
++                                                font: Tokens.font.body.medium
++                                                elide: Text.ElideRight
++                                            }
++                                            StyledText {
++                                                Layout.fillWidth: true
++                                                text: [root.where(tItem.modelData), tItem.modelData.teacher].filter(x => x).join(" · ")
++                                                color: Colours.palette.m3onSurfaceVariant
++                                                font: Tokens.font.body.small
++                                                elide: Text.ElideRight
++                                            }
++                                            StyledProgressBar {
++                                                Layout.fillWidth: true
++                                                Layout.topMargin: 4
++                                                visible: tItem.live
++                                                value: tItem.live ? (root.now - tItem.modelData.start) / (tItem.modelData.end - tItem.modelData.start) : 0
++                                                fgColour: tItem.c
++                                            }
++                                        }
++                                    }
++                                }
++                            }
++
++                            StyledText {
++                                Layout.fillWidth: true
++                                Layout.topMargin: Tokens.spacing.medium
++                                visible: dayCard.done
++                                horizontalAlignment: Text.AlignHCenter
++                                text: "Journée terminée"
++                                color: Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.body.small
++                            }
++                        }
++
++                        Empty {
++                            parent: todayFlick
++                            anchors.centerIn: parent
++                            visible: root.upcoming !== null && dayCard.list.length === 0
++                            icon: new Date(root.now * 1000).getDay() % 6 === 0 ? "weekend" : "beach_access"
++                            text: new Date(root.now * 1000).getDay() % 6 === 0 ? "C'est le week-end" : "Pas de cours aujourd'hui"
++                        }
++                    }
++                }
++            }
++
++            // ======== vue principale (découpage rectangulaire simple : le contenu est en
++            // retrait des coins arrondis, pas besoin d'un découpage arrondi, coûteux)
++            StyledRect {
++                Layout.fillWidth: true
++                Layout.fillHeight: true
++                radius: Tokens.rounding.large
++                color: Colours.tPalette.m3surfaceContainer
++                clip: true
++
++                ColumnLayout {
++                    anchors.fill: parent
++                    anchors.margins: Tokens.padding.large
++                    spacing: Tokens.spacing.medium
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        visible: root.view !== "grades"
++                        spacing: Tokens.spacing.small
++
++                        IconBtn {
++                            icon: "chevron_left"
++                            onClicked: root.shift(-1)
++                        }
++
++                        IconBtn {
++                            icon: "today"
++                            onClicked: root.today()
++                        }
++
++                        IconBtn {
++                            icon: "chevron_right"
++                            onClicked: root.shift(1)
++                        }
++
++                        // prochain cours (ou cours en cours)
++                        StyledRect {
++                            id: nextPill
++
++                            readonly property var e: root.current ?? root.next
++                            readonly property bool live: !!root.current
++                            readonly property color c: e ? root.colour(e) : Colours.palette.m3primary
++
++                            Layout.fillWidth: true
++                            Layout.leftMargin: Tokens.spacing.small
++                            implicitHeight: nextRow.implicitHeight + Tokens.padding.small * 2
++                            radius: Tokens.rounding.full
++                            color: Qt.alpha(c, 0.16)
++                            visible: !!e
++
++                            StateLayer {
++                                radius: nextPill.radius
++                                onClicked: root.selected = nextPill.e
++                            }
++
++                            RowLayout {
++                                id: nextRow
++
++                                anchors.left: parent.left
++                                anchors.right: parent.right
++                                anchors.verticalCenter: parent.verticalCenter
++                                anchors.leftMargin: Tokens.padding.medium
++                                anchors.rightMargin: Tokens.padding.medium
++                                spacing: Tokens.spacing.small
++
++                                Rectangle {
++                                    id: liveDot
++
++                                    implicitWidth: 8
++                                    implicitHeight: 8
++                                    radius: 4
++                                    color: nextPill.c
++
++                                    // clignote seulement à l'écran : une animation sans fin oblige
++                                    // le shell à redessiner à chaque image
++                                    SequentialAnimation {
++                                        running: nextPill.live && liveDot.visible
++                                        loops: Animation.Infinite
++                                        onRunningChanged: if (!running)
++                                            liveDot.opacity = 1
++                                        NumberAnimation {
++                                            target: liveDot
++                                            property: "opacity"
++                                            to: 0.25
++                                            duration: 800
++                                        }
++                                        NumberAnimation {
++                                            target: liveDot
++                                            property: "opacity"
++                                            to: 1
++                                            duration: 800
++                                        }
++                                    }
++                                }
++                                StyledText {
++                                    text: nextPill.live ? "En cours" : "Prochain"
++                                    color: nextPill.c
++                                    font: Tokens.font.label.large
++                                }
++                                StyledText {
++                                    Layout.fillWidth: true
++                                    elide: Text.ElideRight
++                                    font: Tokens.font.body.small
++                                    text: {
++                                        const e = nextPill.e;
++                                        if (!e)
++                                            return "";
++                                        const when = nextPill.live ? "fin dans " + root.until(e.end) : e.start - root.now < 12 * 3600 ? "dans " + root.until(e.start) : root.relDay(e.start) + " " + root.hm(e.start);
++                                        return e.name + " · " + when + " · " + root.where(e);
++                                    }
++                                }
++                            }
++                        }
++
++                        Item {
++                            Layout.fillWidth: true
++                            visible: !nextPill.visible
++                        }
++
++                        StyledTextField {
++                            id: search
++
++                            Layout.preferredWidth: 130
++                            Layout.maximumWidth: 130
++                            placeholderText: "Filtrer…"
++                            leadingIcon: "search"
++                            verticalPadding: Tokens.padding.small
++                            radius: Tokens.rounding.full
++                            onTextChanged: root.query = text
++                        }
++                    }
++
++                    Loader {
++                        Layout.fillWidth: true
++                    Layout.fillHeight: true
++                        sourceComponent: root.view === "week" ? weekView : root.view === "month" ? monthView : root.view === "day" ? dayView : gradesView
++                    }
++                }
++            }
++        }
++    }
++
++    // ================================================================ détail
++    Loader {
++        anchors.fill: parent
++        active: root.selected !== null
++        z: 10
++
++        // construit seulement quand un cours est ouvert
++        sourceComponent: Item {
++            Rectangle {
++                anchors.fill: parent
++                radius: Tokens.rounding.large
++                color: Qt.alpha(Colours.palette.m3scrim, 0.45)
++
++                MouseArea {
++                    anchors.fill: parent
++                    onClicked: root.selected = null
++                }
++            }
++
++            StyledRect {
++                id: detail
++
++                readonly property var e: root.selected
++                readonly property color c: e ? root.colour(e) : Colours.palette.m3primary
++
++                anchors.centerIn: parent
++                implicitWidth: 440
++                implicitHeight: detCol.implicitHeight + Tokens.padding.extraLarge * 2
++                radius: Tokens.rounding.extraLarge
++                color: Colours.palette.m3surfaceContainerHigh
++
++                MouseArea {
++                    anchors.fill: parent
++                }
++
++                ColumnLayout {
++                    id: detCol
++
++                    anchors.left: parent.left
++                    anchors.right: parent.right
++                    anchors.top: parent.top
++                    anchors.margins: Tokens.padding.extraLarge
++                    spacing: Tokens.spacing.medium
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        spacing: Tokens.spacing.small
++
++                        StyledRect {
++                            implicitWidth: typeTxt.implicitWidth + Tokens.padding.medium * 2
++                            implicitHeight: typeTxt.implicitHeight + Tokens.padding.extraSmall * 2
++                            radius: Tokens.rounding.full
++                            color: Qt.alpha(detail.c, 0.2)
++
++                            StyledText {
++                                id: typeTxt
++
++                                anchors.centerIn: parent
++                                text: detail.e?.type ?? ""
++                                color: detail.c
++                                font: Tokens.font.label.large
++                            }
++                        }
++
++                        StyledRect {
++                            visible: !!detail.e?.remote
++                            implicitWidth: remTxt.implicitWidth + Tokens.padding.medium * 2
++                            implicitHeight: remTxt.implicitHeight + Tokens.padding.extraSmall * 2
++                            radius: Tokens.rounding.full
++                            color: Colours.palette.m3secondaryContainer
++
++                            StyledText {
++                                id: remTxt
++
++                                anchors.centerIn: parent
++                                text: "Distanciel"
++                                color: Colours.palette.m3onSecondaryContainer
++                                font: Tokens.font.label.large
++                            }
++                        }
++
++                        Item {
++                            Layout.fillWidth: true
++                        }
++
++                        IconBtn {
++                            icon: "close"
++                            onClicked: root.selected = null
++                        }
++                    }
++
++                    StyledText {
++                        Layout.fillWidth: true
++                        text: detail.e?.name ?? ""
++                        font: Tokens.font.headline.medium
++                        wrapMode: Text.WordWrap
++                    }
++
++                    StyledText {
++                        Layout.fillWidth: true
++                        visible: !!detail.e && detail.e.subject !== detail.e.name
++                        text: detail.e?.subject ?? ""
++                        color: Colours.palette.m3onSurfaceVariant
++                        wrapMode: Text.WordWrap
++                    }
++
++                    Rectangle {
++                        Layout.fillWidth: true
++                        implicitHeight: 1
++                        color: Colours.palette.m3outlineVariant
++                    }
++
++                    InfoRow {
++                        icon: "event"
++                        text: detail.e ? root.cap(root.fmtDay(new Date(detail.e.start * 1000), "dddd d MMMM yyyy")) : ""
++                    }
++                    InfoRow {
++                        icon: "schedule"
++                        text: detail.e ? root.hm(detail.e.start) + " – " + root.hm(detail.e.end) + "  (" + root.dur(detail.e.end - detail.e.start) + ")" : ""
++                    }
++                    InfoRow {
++                        icon: detail.e?.remote ? "videocam" : "location_on"
++                        text: detail.e ? root.where(detail.e) + (detail.e.floor && !detail.e.remote ? " · étage " + detail.e.floor : "") : ""
++                    }
++                    InfoRow {
++                        icon: "person"
++                        text: detail.e?.teacher ?? ""
++                    }
++                    InfoRow {
++                        icon: "groups"
++                        text: detail.e?.group ?? ""
++                    }
++                    InfoRow {
++                        icon: "workspace_premium"
++                        text: detail.e?.ects ? detail.e.ects + " ECTS" + (detail.e.coef ? " · coef " + detail.e.coef : "") : ""
++                    }
++                    InfoRow {
++                        icon: "notes"
++                        text: detail.e?.comment ?? ""
++                    }
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        Layout.topMargin: Tokens.spacing.small
++                        spacing: Tokens.spacing.small
++
++                        Item {
++                            Layout.fillWidth: true
++                        }
++
++                        TextBtn {
++                            icon: "content_copy"
++                            text: "Copier"
++                            onClicked: {
++                                const e = detail.e;
++                                Quickshell.execDetached(["wl-copy", e.name + " — " + root.fmtDay(new Date(e.start * 1000), "dddd d MMMM") + ", " + root.hm(e.start) + "–" + root.hm(e.end) + " — " + root.where(e) + (e.teacher ? " — " + e.teacher : "")]);
++                                root.selected = null;
++                            }
++                        }
++
++                        TextBtn {
++                            icon: "calendar_view_day"
++                            text: "Voir la journée"
++                            filled: true
++                            onClicked: {
++                                root.cursor = new Date(detail.e.start * 1000);
++                                root.view = "day";
++                                root.selected = null;
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // ================================================================ vue semaine
++    Component {
++        id: weekView
++
++        Item {
++            id: wk
++
++            readonly property real timeW: 42
++            readonly property real headH: 44
++            readonly property int h0: root.hourSpan[0]
++            readonly property int h1: root.hourSpan[1]
++            readonly property real colW: (width - timeW) / root.weekDays.length
++            readonly property real pxH: (height - headH - 10) / Math.max(1, h1 - h0)
++
++            function posY(t: real): real {
++                const d = new Date(t * 1000);
++                return headH + (d.getHours() + d.getMinutes() / 60 - h0) * pxH;
++            }
++
++            // en-têtes des jours
++            Repeater {
++                model: root.weekDays
++
++                Item {
++                    id: dh
++
++                    required property var modelData
++                    required property int index
++                    readonly property bool isToday: root.sameDay(modelData, new Date(root.now * 1000))
++
++                    x: wk.timeW + index * wk.colW
++                    width: wk.colW
++                    height: wk.headH
++
++                    StyledRect {
++                        anchors.fill: parent
++                        anchors.margins: 2
++                        anchors.bottomMargin: 6
++                        radius: Tokens.rounding.medium
++                        color: dh.isToday ? Colours.palette.m3primaryContainer : "transparent"
++
++                        StateLayer {
++                            radius: parent.radius
++                            onClicked: {
++                                root.cursor = dh.modelData;
++                                root.view = "day";
++                            }
++                        }
++
++                        Row {
++                            anchors.centerIn: parent
++                            spacing: Tokens.spacing.small
++
++                            StyledText {
++                                anchors.baseline: num.baseline
++                                text: root.cap(root.fmtDay(dh.modelData, "ddd"))
++                                color: dh.isToday ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.label.large
++                            }
++                            StyledText {
++                                id: num
++
++                                text: dh.modelData.getDate()
++                                color: dh.isToday ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurface
++                                font: Tokens.font.title.medium
++                            }
++                        }
++                    }
++                }
++            }
++
++            // grille horaire
++            Repeater {
++                model: wk.h1 - wk.h0 + 1
++
++                Item {
++                    id: hl
++
++                    required property int index
++
++                    y: wk.headH + index * wk.pxH
++                    width: wk.width
++
++                    StyledText {
++                        anchors.verticalCenter: parent.top
++                        width: wk.timeW - Tokens.spacing.small
++                        horizontalAlignment: Text.AlignRight
++                        text: (wk.h0 + hl.index) + " h"
++                        color: Colours.palette.m3onSurfaceVariant
++                        font: Tokens.font.label.small
++                    }
++                    Rectangle {
++                        x: wk.timeW
++                        width: wk.width - wk.timeW
++                        height: 1
++                        color: Colours.palette.m3outlineVariant
++                        opacity: 0.45
++                    }
++                }
++            }
++
++            // séparateurs de jours
++            Repeater {
++                model: root.weekDays.length - 1
++
++                Rectangle {
++                    required property int index
++
++                    x: wk.timeW + (index + 1) * wk.colW
++                    y: wk.headH
++                    width: 1
++                    height: wk.height - wk.headH
++                    color: Colours.palette.m3outlineVariant
++                    opacity: 0.3
++                }
++            }
++
++            // cours
++            Repeater {
++                model: root.weekDays.length
++
++                Item {
++                    id: col
++
++                    required property int index
++                    readonly property var day: root.weekDays[index]
++
++                    x: wk.timeW + index * wk.colW
++                    width: wk.colW
++                    height: wk.height
++
++                    Repeater {
++                        model: root.lanes(root.eventsOn(col.day))
++
++                        EventBlock {
++                            required property var modelData
++
++                            e: modelData.e
++                            x: 3 + (col.width - 6) * modelData.lane / modelData.lanes
++                            width: (col.width - 6) / modelData.lanes - (modelData.lanes > 1 ? 2 : 0)
++                            y: wk.posY(modelData.e.start) + 1
++                            height: Math.max(18, wk.posY(modelData.e.end) - wk.posY(modelData.e.start) - 2)
++                        }
++                    }
++                }
++            }
++
++            // maintenant
++            Item {
++                readonly property int idx: root.weekDays.findIndex(d => root.sameDay(d, new Date(root.now * 1000)))
++                readonly property real yy: wk.posY(root.now)
++
++                visible: idx >= 0 && yy >= wk.headH && yy <= wk.height
++                x: wk.timeW + idx * wk.colW
++                y: yy
++                width: wk.colW
++                z: 5
++
++                Rectangle {
++                    x: -4
++                    y: -4
++                    width: 8
++                    height: 8
++                    radius: 4
++                    color: Colours.palette.m3error
++                }
++                Rectangle {
++                    y: -1
++                    width: parent.width
++                    height: 2
++                    color: Colours.palette.m3error
++                }
++            }
++
++            Empty {
++                visible: root.res !== null && root.events.length === 0
++                anchors.centerIn: parent
++                anchors.verticalCenterOffset: wk.headH / 2
++                icon: root.query ? "search_off" : "beach_access"
++                text: root.query ? "Aucun cours ne correspond" : root.error ? root.error : "Aucun cours cette semaine"
++            }
++        }
++    }
++
++    // ================================================================ vue jour
++    Component {
++        id: dayView
++
++        Item {
++        StyledFlickable {
++            id: df
++
++            readonly property var list: root.eventsOn(root.cursor)
++
++            anchors.fill: parent
++            clip: true
++            contentHeight: dayCol.implicitHeight
++            flickableDirection: Flickable.VerticalFlick
++
++            ColumnLayout {
++                id: dayCol
++
++                width: df.width
++                spacing: 0
++
++                Repeater {
++                    model: df.list
++
++                    ColumnLayout {
++                        id: dItem
++
++                        required property var modelData
++                        required property int index
++                        readonly property var prev: index > 0 ? df.list[index - 1] : null
++                        readonly property real gap: prev ? modelData.start - prev.end : 0
++                        readonly property bool past: modelData.end < root.now
++                        readonly property bool live: modelData.start <= root.now && modelData.end > root.now
++                        readonly property color c: root.colour(modelData)
++
++                        Layout.fillWidth: true
++                        spacing: 0
++
++                        // pause entre deux cours
++                        RowLayout {
++                            Layout.fillWidth: true
++                            Layout.leftMargin: 70
++                            visible: dItem.gap >= 15 * 60
++                            implicitHeight: 34
++                            spacing: Tokens.spacing.small
++
++                            Rectangle {
++                                implicitWidth: 2
++                                Layout.fillHeight: true
++                                Layout.topMargin: 4
++                                Layout.bottomMargin: 4
++                                color: Colours.palette.m3outlineVariant
++                            }
++                            MaterialIcon {
++                                text: dItem.gap >= 3600 && new Date(dItem.prev?.end * 1000).getHours() <= 13 && new Date(dItem.modelData.start * 1000).getHours() >= 12 ? "restaurant" : "coffee"
++                                color: Colours.palette.m3onSurfaceVariant
++                                fontStyle: Tokens.font.icon.small
++                            }
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: "Pause · " + root.dur(dItem.gap)
++                                color: Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.body.small
++                            }
++                        }
++
++                        Item {
++                            Layout.fillWidth: true
++                            Layout.topMargin: dItem.gap < 15 * 60 && dItem.index > 0 ? Tokens.spacing.small : 0
++                            implicitHeight: dCard.implicitHeight
++
++                            // heures
++                            ColumnLayout {
++                                width: 58
++                                spacing: 0
++
++                                StyledText {
++                                    Layout.alignment: Qt.AlignRight
++                                    text: root.hm(dItem.modelData.start)
++                                    font: Tokens.font.title.medium
++                                    color: dItem.past ? Colours.palette.m3onSurfaceVariant : Colours.palette.m3onSurface
++                                }
++                                StyledText {
++                                    Layout.alignment: Qt.AlignRight
++                                    text: root.hm(dItem.modelData.end)
++                                    color: Colours.palette.m3onSurfaceVariant
++                                    font: Tokens.font.body.small
++                                }
++                            }
++
++                            StyledRect {
++                                id: dCard
++
++                                x: 70
++                                width: parent.width - 70
++                                implicitHeight: dRow.implicitHeight + Tokens.padding.large * 2
++                                radius: Tokens.rounding.large
++                                color: Qt.alpha(dItem.c, dItem.live ? 0.24 : 0.13)
++                                opacity: dItem.past ? 0.6 : 1
++                                border.width: dItem.live ? 2 : 0
++                                border.color: dItem.c
++
++                                StateLayer {
++                                    radius: dCard.radius
++                                    onClicked: root.selected = dItem.modelData
++                                }
++
++                                Rectangle {
++                                    x: 0
++                                    y: Tokens.padding.large
++                                    width: 4
++                                    height: parent.height - Tokens.padding.large * 2
++                                    radius: 2
++                                    color: dItem.c
++                                }
++
++                                RowLayout {
++                                    id: dRow
++
++                                    anchors.left: parent.left
++                                    anchors.right: parent.right
++                                    anchors.verticalCenter: parent.verticalCenter
++                                    anchors.leftMargin: Tokens.padding.large + 6
++                                    anchors.rightMargin: Tokens.padding.large
++                                    spacing: Tokens.spacing.large
++
++                                    ColumnLayout {
++                                        Layout.fillWidth: true
++                                        spacing: Tokens.spacing.extraSmall
++
++                                        RowLayout {
++                                            Layout.fillWidth: true
++                                            spacing: Tokens.spacing.small
++
++                                            MaterialIcon {
++                                                visible: dItem.modelData.kind === "exam"
++                                                text: "assignment"
++                                                color: dItem.c
++                                            }
++                                            StyledText {
++                                                Layout.fillWidth: true
++                                                text: dItem.modelData.name
++                                                font: Tokens.font.title.medium
++                                                wrapMode: Text.WordWrap
++                                            }
++                                        }
++
++                                        Flow {
++                                            Layout.fillWidth: true
++                                            spacing: Tokens.spacing.small
++
++                                            Chip {
++                                                icon: dItem.modelData.remote ? "videocam" : "location_on"
++                                                text: root.where(dItem.modelData)
++                                            }
++                                            Chip {
++                                                icon: "person"
++                                                text: dItem.modelData.teacher
++                                            }
++                                            Chip {
++                                                icon: "label"
++                                                text: dItem.modelData.type
++                                            }
++                                        }
++                                    }
++
++                                    ColumnLayout {
++                                        spacing: 0
++
++                                        StyledText {
++                                            Layout.alignment: Qt.AlignRight
++                                            text: dItem.live ? "en cours" : dItem.past ? "terminé" : root.dur(dItem.modelData.end - dItem.modelData.start)
++                                            color: dItem.live ? dItem.c : Colours.palette.m3onSurfaceVariant
++                                            font: Tokens.font.label.large
++                                        }
++                                        StyledText {
++                                            Layout.alignment: Qt.AlignRight
++                                            visible: !dItem.past && !dItem.live && dItem.modelData.start - root.now < 86400
++                                            text: "dans " + root.until(dItem.modelData.start)
++                                            color: Colours.palette.m3onSurfaceVariant
++                                            font: Tokens.font.body.small
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++
++        }
++
++            Empty {
++                visible: root.res !== null && df.list.length === 0
++                anchors.centerIn: parent
++                icon: root.cursor.getDay() % 6 === 0 ? "weekend" : "beach_access"
++                text: root.query ? "Aucun cours ne correspond" : "Pas de cours ce jour-là"
++            }
++        }
++    }
++
++    // ================================================================ vue mois
++    Component {
++        id: monthView
++
++        Item {
++            id: mv
++
++            readonly property date first: root.monday(new Date(root.cursor.getFullYear(), root.cursor.getMonth(), 1))
++            readonly property real headH: 24
++            readonly property real cw: width / 7
++            readonly property int weeks: Math.ceil((Math.round((new Date(root.cursor.getFullYear(), root.cursor.getMonth(), 1) - first) / 86400000) + new Date(root.cursor.getFullYear(), root.cursor.getMonth() + 1, 0).getDate()) / 7)
++            readonly property real ch: (height - headH) / weeks
++
++            Repeater {
++                model: 7
++
++                StyledText {
++                    required property int index
++
++                    x: index * mv.cw
++                    width: mv.cw
++                    horizontalAlignment: Text.AlignHCenter
++                    text: root.cap(root.fmtDay(root.addDays(mv.first, index), "ddd"))
++                    color: Colours.palette.m3onSurfaceVariant
++                    font: Tokens.font.label.large
++                }
++            }
++
++            Repeater {
++                model: mv.weeks * 7
++
++                Item {
++                    id: cell
++
++                    required property int index
++                    readonly property date d: root.addDays(mv.first, index)
++                    readonly property bool inMonth: d.getMonth() === root.cursor.getMonth()
++                    readonly property bool isToday: root.sameDay(d, new Date(root.now * 1000))
++                    readonly property var list: root.eventsOn(d)
++                    readonly property int cap: Math.max(1, Math.floor((mv.ch - 32) / 20))
++                    readonly property int shown: list.length > cap ? cap - 1 : list.length
++
++                    x: (index % 7) * mv.cw
++                    y: mv.headH + Math.floor(index / 7) * mv.ch
++                    width: mv.cw
++                    height: mv.ch
++
++                    StyledRect {
++                        anchors.fill: parent
++                        anchors.margins: 2
++                        radius: Tokens.rounding.medium
++                        color: cell.isToday ? Qt.alpha(Colours.palette.m3primary, 0.12) : cell.list.length ? Colours.palette.m3surfaceContainerHigh : "transparent"
++                        border.width: cell.isToday ? 1 : 0
++                        border.color: Colours.palette.m3primary
++                        opacity: cell.inMonth ? 1 : 0.4
++
++                        StateLayer {
++                            radius: parent.radius
++                            onClicked: {
++                                root.cursor = cell.d;
++                                root.view = "day";
++                            }
++                        }
++
++                        Column {
++                            anchors.fill: parent
++                            anchors.margins: Tokens.padding.small
++                            spacing: 2
++
++                            RowLayout {
++                                width: parent.width
++
++                                StyledText {
++                                    text: cell.d.getDate()
++                                    color: cell.isToday ? Colours.palette.m3primary : Colours.palette.m3onSurface
++                                    font.family: Tokens.font.label.large.family
++                                    font.pointSize: Tokens.font.label.large.pointSize
++                                    font.weight: cell.isToday ? Font.Bold : Font.Medium
++                                }
++                                Item {
++                                    Layout.fillWidth: true
++                                }
++                                StyledText {
++                                    visible: cell.list.length > 0
++                                    text: root.dur(cell.list.reduce((a, e) => a + e.end - e.start, 0))
++                                    color: Colours.palette.m3onSurfaceVariant
++                                    font: Tokens.font.label.small
++                                }
++                            }
++
++                            Repeater {
++                                model: cell.list.slice(0, cell.shown)
++
++                                StyledRect {
++                                    id: mr
++
++                                    required property var modelData
++
++                                    width: parent.width
++                                    height: 18
++                                    radius: 4
++                                    color: Qt.alpha(root.colour(modelData), 0.22)
++
++                                    StyledText {
++                                        anchors.verticalCenter: parent.verticalCenter
++                                        x: 5
++                                        width: parent.width - 8
++                                        text: root.hm(mr.modelData.start).replace(":00", "h").replace(":", "h") + " " + mr.modelData.subject
++                                        font: Tokens.font.label.small
++                                        elide: Text.ElideRight
++                                    }
++                                }
++                            }
++
++                            StyledText {
++                                visible: cell.list.length > cell.shown
++                                text: "+ " + (cell.list.length - cell.shown) + (cell.shown ? " autres" : " cours")
++                                color: Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.label.small
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // ================================================================ vue notes
++    Component {
++        id: gradesView
++
++        RowLayout {
++            id: gv
++
++            readonly property var g: root.grades?.data ?? null
++            readonly property var courses: (g?.courses ?? []).filter(c => c.name)
++            readonly property var withAvg: courses.filter(c => c.average !== null && c.average !== undefined)
++            readonly property real coefSum: withAvg.reduce((a, c) => a + (c.coef || 1), 0)
++            readonly property real avg: coefSum ? withAvg.reduce((a, c) => a + c.average * (c.coef || 1), 0) / coefSum : -1
++            readonly property var absences: g?.absences ?? []
++
++            spacing: Tokens.spacing.large
++
++            StyledFlickable {
++                id: gf
++
++                Layout.fillWidth: true
++                Layout.fillHeight: true
++                clip: true
++                contentHeight: gCol.implicitHeight
++                flickableDirection: Flickable.VerticalFlick
++
++                ColumnLayout {
++                    id: gCol
++
++                    width: gf.width
++                    spacing: Tokens.spacing.small
++
++                    Repeater {
++                        model: gv.courses
++
++                        StyledRect {
++                            id: gRow
++
++                            required property var modelData
++                            readonly property real a: modelData.average ?? -1
++
++                            Layout.fillWidth: true
++                            implicitHeight: gIn.implicitHeight + Tokens.padding.medium * 2
++                            radius: Tokens.rounding.medium
++                            color: Colours.palette.m3surfaceContainerHigh
++
++                            RowLayout {
++                                id: gIn
++
++                                anchors.left: parent.left
++                                anchors.right: parent.right
++                                anchors.verticalCenter: parent.verticalCenter
++                                anchors.margins: Tokens.padding.medium
++                                anchors.leftMargin: Tokens.padding.large
++                                spacing: Tokens.spacing.medium
++
++                                ColumnLayout {
++                                    Layout.fillWidth: true
++                                    spacing: 2
++
++                                    StyledText {
++                                        Layout.fillWidth: true
++                                        text: gRow.modelData.name
++                                        font: Tokens.font.body.medium
++                                        elide: Text.ElideRight
++                                    }
++                                    StyledText {
++                                        Layout.fillWidth: true
++                                        text: [gRow.modelData.trimester, gRow.modelData.teacher, gRow.modelData.coef ? "coef " + gRow.modelData.coef : "", gRow.modelData.ects ? gRow.modelData.ects + " ECTS" : ""].filter(x => x).join(" · ")
++                                        color: Colours.palette.m3onSurfaceVariant
++                                        font: Tokens.font.body.small
++                                        elide: Text.ElideRight
++                                    }
++
++                                    Flow {
++                                        Layout.fillWidth: true
++                                        Layout.topMargin: 4
++                                        visible: gRow.modelData.grades.length > 0 || (gRow.modelData.exam !== null && gRow.modelData.exam !== undefined)
++                                        spacing: 4
++
++                                        Repeater {
++                                            model: gRow.modelData.grades
++
++                                            StyledRect {
++                                                required property real modelData
++
++                                                implicitWidth: Math.max(30, nTxt.implicitWidth + 10)
++                                                implicitHeight: 24
++                                                radius: Tokens.rounding.small
++                                                color: Colours.palette.m3surfaceContainerHighest
++
++                                                StyledText {
++                                                    id: nTxt
++
++                                                    anchors.centerIn: parent
++                                                    text: String(parent.modelData).replace(".", ",")
++                                                    font: Tokens.font.label.large
++                                                    color: parent.modelData < 10 ? Colours.palette.m3error : Colours.palette.m3onSurface
++                                                }
++                                            }
++                                        }
++
++                                        StyledRect {
++                                            visible: gRow.modelData.exam !== null && gRow.modelData.exam !== undefined
++                                            implicitWidth: exTxt.implicitWidth + 12
++                                            implicitHeight: 24
++                                            radius: Tokens.rounding.small
++                                            color: Colours.palette.m3secondaryContainer
++
++                                            StyledText {
++                                                id: exTxt
++
++                                                anchors.centerIn: parent
++                                                text: "exam " + String(gRow.modelData.exam).replace(".", ",")
++                                                color: Colours.palette.m3onSecondaryContainer
++                                                font: Tokens.font.label.large
++                                            }
++                                        }
++                                    }
++                                }
++
++                                StyledRect {
++                                    implicitWidth: 56
++                                    implicitHeight: 34
++                                    radius: Tokens.rounding.full
++                                    color: gRow.a < 0 ? "transparent" : gRow.a < 10 ? Colours.palette.m3errorContainer : Colours.palette.m3primaryContainer
++                                    border.width: gRow.a < 0 ? 1 : 0
++                                    border.color: Colours.palette.m3outlineVariant
++
++                                    StyledText {
++                                        anchors.centerIn: parent
++                                        text: gRow.a < 0 ? "–" : gRow.a.toFixed(2).replace(".", ",")
++                                        color: gRow.a < 0 ? Colours.palette.m3onSurfaceVariant : gRow.a < 10 ? Colours.palette.m3onErrorContainer : Colours.palette.m3onPrimaryContainer
++                                        font: Tokens.font.title.small
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++
++
++                Empty {
++                    parent: gf
++                    visible: !!root.grades && gv.courses.length === 0
++                    anchors.centerIn: parent
++                    icon: root.grades?.error ? "cloud_off" : "hourglass_empty"
++                    text: root.grades?.error ?? "Pas encore de notes cette année"
++                }
++            }
++
++            ColumnLayout {
++                Layout.preferredWidth: 220
++                Layout.maximumWidth: 220
++                Layout.fillHeight: true
++                spacing: Tokens.spacing.medium
++
++                StyledRect {
++                    Layout.fillWidth: true
++                    implicitHeight: avgCol.implicitHeight + Tokens.padding.large * 2
++                    radius: Tokens.rounding.large
++                    color: Colours.palette.m3primaryContainer
++
++                    ColumnLayout {
++                        id: avgCol
++
++                        anchors.centerIn: parent
++                        spacing: 0
++
++                        StyledText {
++                            Layout.alignment: Qt.AlignHCenter
++                            text: gv.avg < 0 ? "–" : gv.avg.toFixed(2).replace(".", ",")
++                            color: Colours.palette.m3onPrimaryContainer
++                            font: Tokens.font.headline.medium
++                        }
++                        StyledText {
++                            Layout.alignment: Qt.AlignHCenter
++                            text: "moyenne générale (coef.)"
++                            color: Colours.palette.m3onPrimaryContainer
++                            opacity: 0.8
++                            font: Tokens.font.body.small
++                        }
++                    }
++                }
++
++                StyledRect {
++                    Layout.fillWidth: true
++                    Layout.fillHeight: true
++                    radius: Tokens.rounding.large
++                    color: Colours.palette.m3surfaceContainerHigh
++
++                    ColumnLayout {
++                        anchors.fill: parent
++                        anchors.margins: Tokens.padding.large
++                        spacing: Tokens.spacing.small
++
++                        CardTitle {
++                            icon: "event_busy"
++                            title: "Absences"
++                        }
++
++                        StyledText {
++                            text: gv.absences.length === 0 ? (root.grades ? "Aucune absence" : "") : gv.absences.length + " au total · " + gv.absences.filter(a => !a.justified).length + " non justifiée(s)"
++                            color: Colours.palette.m3onSurfaceVariant
++                            font: Tokens.font.body.small
++                        }
++
++                        Repeater {
++                            model: gv.absences.slice(0, 8)
++
++                            RowLayout {
++                                id: abRow
++
++                                required property var modelData
++
++                                Layout.fillWidth: true
++                                spacing: Tokens.spacing.small
++
++                                MaterialIcon {
++                                    text: abRow.modelData.justified ? "check_circle" : "error"
++                                    color: abRow.modelData.justified ? Colours.palette.m3primary : Colours.palette.m3error
++                                    fontStyle: Tokens.font.icon.small
++                                }
++                                StyledText {
++                                    Layout.fillWidth: true
++                                    text: new Date(abRow.modelData.date * 1000).toLocaleDateString(root.fr, "d MMM") + " · " + abRow.modelData.course
++                                    font: Tokens.font.body.small
++                                    elide: Text.ElideRight
++                                }
++                            }
++                        }
++
++                        Item {
++                            Layout.fillHeight: true
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // ================================================================ composants
++    component EventBlock: StyledRect {
++        id: blk
++
++        required property var e
++        readonly property color c: root.colour(e)
++        readonly property bool past: e.end < root.now
++        readonly property bool live: e.start <= root.now && e.end > root.now
++
++        radius: Tokens.rounding.small
++        color: Qt.alpha(c, live ? 0.32 : 0.2)
++        opacity: past ? 0.55 : 1
++        border.width: e.kind === "exam" || live ? 1.5 : 0
++        border.color: c
++        clip: true
++
++        StateLayer {
++            radius: blk.radius
++            onClicked: root.selected = blk.e
++        }
++
++        Rectangle {
++            width: 3
++            height: parent.height
++            color: blk.c
++        }
++
++        Column {
++            anchors.fill: parent
++            anchors.leftMargin: 8
++            anchors.rightMargin: 4
++            anchors.topMargin: 3
++            spacing: 1
++
++            StyledText {
++                width: parent.width
++                text: root.hm(blk.e.start) + " – " + root.hm(blk.e.end)
++                color: blk.c
++                font: Tokens.font.label.small
++                elide: Text.ElideRight
++            }
++            StyledText {
++                width: parent.width
++                visible: blk.height > 30
++                text: (blk.e.kind === "exam" ? "⚑ " : "") + blk.e.name
++                font.family: Tokens.font.label.large.family
++                font.pointSize: Tokens.font.label.large.pointSize
++                font.weight: Font.DemiBold
++                wrapMode: Text.WordWrap
++                maximumLineCount: Math.max(1, Math.floor((blk.height - 36) / 16))
++                elide: Text.ElideRight
++            }
++            StyledText {
++                width: parent.width
++                visible: blk.height > 62
++                text: root.where(blk.e)
++                color: Colours.palette.m3onSurfaceVariant
++                font: Tokens.font.label.small
++                elide: Text.ElideRight
++            }
++        }
++    }
++
++    component Card: StyledRect {
++        default property alias content: cardBody.data
++
++        implicitHeight: cardBody.implicitHeight + Tokens.padding.large * 2
++        radius: Tokens.rounding.large
++        color: Colours.tPalette.m3surfaceContainer
++        clip: true
++
++        ColumnLayout {
++            id: cardBody
++
++            anchors.fill: parent
++            anchors.margins: Tokens.padding.large
++            spacing: 0
++        }
++    }
++
++    component CardTitle: RowLayout {
++        id: ct
++
++        required property string icon
++        required property string title
++        property string extra
++        property color tone: Colours.palette.m3primary
++
++        Layout.fillWidth: true
++        spacing: Tokens.spacing.small
++
++        MaterialIcon {
++            text: ct.icon
++            color: ct.tone
++        }
++        StyledText {
++            Layout.fillWidth: true
++            text: ct.title
++            font: Tokens.font.title.small
++            elide: Text.ElideRight
++        }
++        StyledText {
++            text: ct.extra
++            color: Colours.palette.m3onSurfaceVariant
++            font: Tokens.font.body.small
++        }
++    }
++
++    component InfoRow: RowLayout {
++        id: ir
++
++        required property string icon
++        required property string text
++
++        Layout.fillWidth: true
++        visible: text !== ""
++        spacing: Tokens.spacing.medium
++
++        MaterialIcon {
++            text: ir.icon
++            color: Colours.palette.m3primary
++        }
++        StyledText {
++            Layout.fillWidth: true
++            text: ir.text
++            wrapMode: Text.WordWrap
++        }
++    }
++
++    component Empty: Column {
++        id: em
++
++        required property string icon
++        required property string text
++
++        spacing: Tokens.spacing.small
++
++        MaterialIcon {
++            anchors.horizontalCenter: parent.horizontalCenter
++            text: em.icon
++            color: Colours.palette.m3outline
++            fontStyle: Tokens.font.icon.extraLarge
++        }
++        StyledText {
++            anchors.horizontalCenter: parent.horizontalCenter
++            text: em.text
++            color: Colours.palette.m3onSurfaceVariant
++        }
++    }
++
++    component IconBtn: Item {
++        id: btn
++
++        required property string icon
++        signal clicked
++
++        implicitWidth: btnIcon.implicitHeight + Tokens.padding.small * 2
++        implicitHeight: implicitWidth
++
++        StateLayer {
++            radius: Tokens.rounding.full
++            onClicked: btn.clicked()
++        }
++
++        MaterialIcon {
++            id: btnIcon
++
++            anchors.centerIn: parent
++            text: btn.icon
++        }
++    }
++
++    component TextBtn: StyledRect {
++        id: tb
++
++        required property string icon
++        required property string text
++        property bool filled
++        signal clicked
++
++        implicitWidth: tbRow.implicitWidth + Tokens.padding.large * 2
++        implicitHeight: tbRow.implicitHeight + Tokens.padding.small * 2
++        radius: Tokens.rounding.full
++        color: filled ? Colours.palette.m3primary : Colours.palette.m3surfaceContainerHighest
++
++        StateLayer {
++            radius: tb.radius
++            color: tb.filled ? Colours.palette.m3onPrimary : Colours.palette.m3onSurface
++            onClicked: tb.clicked()
++        }
++
++        Row {
++            id: tbRow
++
++            anchors.centerIn: parent
++            spacing: Tokens.spacing.small
++
++            MaterialIcon {
++                anchors.verticalCenter: parent.verticalCenter
++                text: tb.icon
++                color: tb.filled ? Colours.palette.m3onPrimary : Colours.palette.m3onSurface
++            }
++            StyledText {
++                anchors.verticalCenter: parent.verticalCenter
++                text: tb.text
++                color: tb.filled ? Colours.palette.m3onPrimary : Colours.palette.m3onSurface
++                font: Tokens.font.label.large
++            }
++        }
++    }
++
++    component Chip: StyledRect {
++        id: chip
++
++        required property string icon
++        required property string text
++
++        visible: text !== ""
++        implicitWidth: chipRow.implicitWidth + Tokens.padding.medium * 2
++        implicitHeight: chipRow.implicitHeight + Tokens.padding.extraSmall * 2
++        radius: Tokens.rounding.full
++        color: Colours.palette.m3surfaceContainerHighest
++
++        Row {
++            id: chipRow
++
++            anchors.centerIn: parent
++            spacing: Tokens.spacing.small
++
++            MaterialIcon {
++                anchors.verticalCenter: parent.verticalCenter
++                text: chip.icon
++                color: Colours.palette.m3primary
++                fontStyle: Tokens.font.icon.small
++            }
++            StyledText {
++                anchors.verticalCenter: parent.verticalCenter
++                width: Math.min(implicitWidth, (chip.parent?.width ?? 9999) - Tokens.padding.medium * 2 - 24)
++                text: chip.text
++                font: Tokens.font.body.small
++                elide: Text.ElideRight
++            }
++        }
++    }
++}
+--- a/services/MyGES.qml
++++ b/services/MyGES.qml
+@@ -0,0 +1,309 @@
++pragma Singleton
++
++import QtQuick
++import Quickshell
++import Quickshell.Io
++import Caelestia.Services
++
++// Emploi du temps MyGES (bin/myges) pour l'onglet « Cours » : les données restent en
++// mémoire entre deux ouvertures du dashboard (l'onglet s'affiche tout de suite) et le
++// service rappelle chaque cours 10 min avant par une notification.
++// Au repos : un seul minuteur. Le script n'est lancé qu'à l'ouverture de l'onglet et une
++// fois par heure en arrière-plan (il garde lui-même un cache de 15 min).
++Singleton {
++    id: root
++
++    readonly property string bin: Quickshell.env("HOME") + "/.config/caelestia/bin/myges"
++    readonly property int remindBefore: 600 // s
++
++    property bool checked: false // statut connu (connecté ou non)
++    property bool configured: false
++    property string user: ""
++    property var store: ({}) // "du_au" -> réponse de `myges agenda`
++    property var storeKeys: [] // ordre d'arrivée, pour n'en garder que quelques-unes
++    property var upcoming: null // aujourd'hui -> +6 semaines (prochain cours, rappels)
++    property real upcomingAt: 0 // ms
++    property var grades: null
++    property string lastView: "week"
++    property string loginError: ""
++    property int users: 0 // onglets « Cours » ouverts
++    property var notified: ({}) // "id@début" -> début : cours déjà rappelés
++
++    readonly property bool loading: agendaProc.running || upProc.running || gradesProc.running
++    readonly property bool loggingIn: loginProc.running
++
++    function start(): void {
++        if (!checked && !statusProc.running)
++            statusProc.running = true;
++    }
++
++    // ---------------------------------------------------------------- données
++    property var wanted: null
++
++    function load(from: string, to: string, force: bool): void {
++        if (!configured)
++            return;
++        wanted = {
++            from: from,
++            to: to,
++            force: force
++        };
++        if (!agendaProc.running)
++            startAgenda();
++    }
++
++    function startAgenda(): void {
++        const w = wanted;
++        wanted = null;
++        agendaProc.key = w.from + "_" + w.to;
++        agendaProc.command = [bin, "agenda", w.from, w.to].concat(w.force ? ["--force"] : []);
++        agendaProc.running = true;
++    }
++
++    function iso(d: date): string {
++        return Qt.formatDate(d, "yyyy-MM-dd");
++    }
++
++    // Prochaines semaines (prochain cours, rappels). background : appel automatique, qui
++    // n'ouvre jamais de fenêtre de déverrouillage du trousseau
++    function refreshUpcoming(force: bool, background: bool): void {
++        if (!configured || upProc.running)
++            return;
++        const t = new Date();
++        const end = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 41);
++        upProc.command = [bin, "agenda", iso(t), iso(end)].concat(force ? ["--force"] : []).concat(background ? ["--background"] : []);
++        upProc.running = true;
++    }
++
++    function refreshGrades(force: bool): void {
++        if (!configured || gradesProc.running)
++            return;
++        gradesProc.command = [bin, "grades"].concat(force ? ["--force"] : []);
++        gradesProc.running = true;
++    }
++
++    function handle(key: string, text: string): void {
++        let r;
++        try {
++            r = JSON.parse(text);
++        } catch (e) {
++            return;
++        }
++        if (r.auth) {
++            configured = false;
++            return;
++        }
++        if (key === "up") {
++            upcoming = r;
++            upcomingAt = Date.now();
++            checkReminders();
++        } else if (key === "grades") {
++            grades = r;
++        } else {
++            const s = Object.assign({}, store);
++            s[key] = r;
++            const keys = storeKeys.filter(k => k !== key).concat([key]);
++            while (keys.length > 16)
++                delete s[keys.shift()];
++            storeKeys = keys;
++            store = s;
++        }
++    }
++
++    function forget(): void {
++        store = {};
++        storeKeys = [];
++        upcoming = null;
++        upcomingAt = 0;
++        grades = null;
++        notified = {};
++        remindTimer.stop();
++    }
++
++    // ---------------------------------------------------------------- connexion
++    function login(u: string, p: string): void {
++        if (loginProc.running || !u || !p)
++            return;
++        loginError = "";
++        loginProc.u = u;
++        loginProc.p = p;
++        loginProc.running = true;
++    }
++
++    function logout(): void {
++        if (!logoutProc.running)
++            logoutProc.running = true;
++    }
++
++    // ---------------------------------------------------------------- rappels
++    // Le corps des notifications est affiché en Markdown par le shell : on échappe la
++    // ponctuation quand le texte contient de quoi déclencher ce rendu
++    function plain(t: string): string {
++        return /[<*_`#\[\]]/.test(t) ? t.replace(/[!-\/:-@\[-`{-~]/g, "\\$&") : t;
++    }
++
++    function hm(t: real): string {
++        return Qt.formatTime(new Date(t * 1000), "HH:mm");
++    }
++
++    function notify(e: var, now: real): void {
++        const mins = Math.max(1, Math.round((e.start - now) / 60));
++        const where = e.remote ? "Distanciel" : [e.rooms.join(", "), e.campus].filter(x => x).join(" · ");
++        const body = [hm(e.start) + "–" + hm(e.end), where, e.teacher].filter(x => x).join(" · ");
++        const title = (e.kind === "exam" ? "Examen : " : "") + e.name + " dans " + mins + " min";
++        Quickshell.execDetached(["notify-send", "-a", "MyGES", "-i", "x-office-calendar", "-u", e.kind === "exam" ? "critical" : "normal", "--", title, plain(body)]);
++    }
++
++    // Rappelle les cours qui commencent dans moins de 10 min, puis se programme pour le
++    // suivant (au plus 5 min d'attente : l'heure peut sauter après une mise en veille)
++    function checkReminders(): void {
++        const now = Date.now() / 1000;
++        const done = Object.assign({}, notified);
++        let nextAt = Infinity;
++        for (const e of upcoming?.data ?? []) {
++            if (e.start <= now)
++                continue;
++            const key = e.id + "@" + e.start;
++            const at = e.start - remindBefore;
++            if (at <= now + 1) {
++                if (!done[key]) {
++                    notify(e, now);
++                    done[key] = e.start;
++                }
++            } else {
++                nextAt = Math.min(nextAt, at);
++            }
++        }
++        for (const k of Object.keys(done))
++            if (done[k] < now - 86400)
++                delete done[k];
++        notified = done;
++        if (nextAt < Infinity) {
++            remindTimer.interval = Math.max(1000, Math.min((nextAt - now) * 1000, 300000));
++            remindTimer.restart();
++        } else {
++            remindTimer.stop();
++        }
++    }
++
++    Timer {
++        id: remindTimer
++
++        onTriggered: root.checkReminders()
++    }
++
++    // Une fois par heure (et peu après le démarrage du shell) : prochaines semaines
++    Timer {
++        interval: 3600000
++        running: root.configured
++        repeat: true
++        triggeredOnStart: false
++        onTriggered: root.refreshUpcoming(false, true)
++    }
++
++    Timer {
++        id: firstLoad
++
++        interval: 20000
++        onTriggered: root.refreshUpcoming(false, true)
++    }
++
++    Connections {
++        target: SessionManager
++
++        function onResumed(): void {
++            root.checkReminders();
++            root.refreshUpcoming(false, true);
++        }
++    }
++
++    // ---------------------------------------------------------------- processus
++    Process {
++        id: statusProc
++
++        command: [root.bin, "status"]
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    const r = JSON.parse(text);
++                    root.configured = r.configured;
++                    root.user = r.user ?? "";
++                    root.checked = true;
++                    if (r.configured)
++                        firstLoad.start();
++                } catch (e) {}
++            }
++        }
++    }
++
++    Process {
++        id: agendaProc
++
++        property string key
++
++        stdout: StdioCollector {
++            onStreamFinished: root.handle(agendaProc.key, text)
++        }
++        onExited: if (root.wanted)
++            root.startAgenda()
++    }
++
++    Process {
++        id: upProc
++
++        stdout: StdioCollector {
++            onStreamFinished: root.handle("up", text)
++        }
++    }
++
++    Process {
++        id: gradesProc
++
++        stdout: StdioCollector {
++            onStreamFinished: root.handle("grades", text)
++        }
++    }
++
++    Process {
++        id: loginProc
++
++        property string u
++        property string p
++
++        command: [root.bin, "login"]
++        stdinEnabled: true
++        onStarted: {
++            write(u + "\n" + p + "\n");
++            p = "";
++        }
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    const r = JSON.parse(text);
++                    if (r.ok) {
++                        root.loginError = "";
++                        root.user = r.user;
++                        root.forget();
++                        root.configured = true;
++                        root.checked = true;
++                        root.refreshUpcoming(false, false);
++                    } else {
++                        root.loginError = r.error;
++                    }
++                } catch (e) {
++                    root.loginError = "réponse illisible";
++                }
++            }
++        }
++    }
++
++    Process {
++        id: logoutProc
++
++        command: [root.bin, "logout"]
++        onExited: {
++            root.configured = false;
++            root.forget();
++        }
++    }
++}

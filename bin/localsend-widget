@@ -292,6 +292,22 @@ def unique_path(folder, name):
     return path
 
 
+SOUNDS = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "sounds")
+
+
+def play(name):
+    """Petit son de notification (sounds/localsend-<name>.ogg du dépôt)."""
+    path = os.path.join(SOUNDS, f"localsend-{name}.ogg")
+    if not os.path.isfile(path):
+        return
+    for player in (["pw-play", "--media-role", "Notification"], ["paplay"]):
+        try:
+            subprocess.Popen(player + [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except OSError:
+            continue
+
+
 LOG_FILE = os.path.join(STATE, "log.txt")
 
 
@@ -441,6 +457,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             f = next(iter(files.values()))
             if f.get("fileType", "").startswith("text/plain") and f.get("preview") is not None:
                 emit("message", sender=alias, text=f["preview"])
+                play("demande")
                 return self.reply(204)
 
         with INC.lock:
@@ -463,6 +480,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             INC.decision = True
         else:
             emit("incoming", sender=alias, fingerprint=fp, files=summary)
+            play("demande")
             notif = ask_notification(alias, summary)
             answered = INC.event.wait(120)
             notif.close()
@@ -533,6 +551,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(200)
         if sess["done"] >= len(sess["tokens"]):
             k = sess["done"]
+            play("recu")
             emit("receive", status="done", progress=1, sender=sess["sender"],
                  message=f"Reçu de {sess['sender']}" if k == 1 else f"{k} fichiers reçus de {sess['sender']}")
             with INC.lock:

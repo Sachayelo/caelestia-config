@@ -1,0 +1,46 @@
+#!/usr/sbin/nft -f
+# Pare-feu de la machine (installé par securite/installer.sh).
+# Tout ce qui arrive de l'extérieur est bloqué, sauf :
+#   - les réponses à ce que la machine a demandé, le réseau de base (ICMP, DHCP) ;
+#   - LocalSend (53317) partout : chaque fichier reçu hors d'un réseau sûr est demandé ;
+#   - sur un réseau sûr seulement (securite/reseaux-surs) : Sunshine, Steam, Spotify, mDNS.
+# Table à part : ne touche pas aux règles de Docker.
+table inet pare-feu
+delete table inet pare-feu
+
+table inet pare-feu {
+    # interfaces actuellement connectées à un réseau sûr (tenu à jour par sync)
+    set surs {
+        type ifname
+    }
+
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+        iif lo accept
+        iifname "docker0" accept
+        iifname "br-*" accept
+
+        meta l4proto icmp accept
+        meta l4proto ipv6-icmp accept
+        udp sport 67 udp dport 68 accept
+        udp sport 547 udp dport 546 accept
+
+        tcp dport 53317 accept
+        udp dport 53317 accept
+
+        iifname @surs jump reseau_sur
+    }
+
+    chain reseau_sur {
+        udp dport 5353 accept
+        tcp dport { 47984, 47989, 47990, 48010 } accept
+        udp dport { 47998-48000, 48002, 48010 } accept
+        tcp dport { 27036, 27037 } accept
+        udp dport 27031-27036 accept
+        tcp dport 57621 accept
+        udp dport 57621 accept
+    }
+}

@@ -144,6 +144,21 @@ def cert_fingerprint(sock):
     return hashlib.sha256(der).hexdigest().upper() if der else ""
 
 
+SAFE_ADDRS = "/run/pare-feu/adresses-sures"  # écrit par securite/sync (pare-feu)
+
+
+def safe_network(sock):
+    """Vrai si la connexion est arrivée par un réseau déclaré sûr (maison…).
+    Ailleurs (école, Wi-Fi public), un appareil de confiance doit quand même
+    être accepté à la main : sur un réseau hostile, son identité peut être relayée."""
+    try:
+        local = sock.getsockname()[0].split("%")[0].removeprefix("::ffff:")
+        with open(SAFE_ADDRS) as f:
+            return local in f.read().split()
+    except (OSError, IndexError):
+        return False
+
+
 def verify_identity(ip, port, fingerprint):
     """Vérifie que l'appareil à cette IP possède vraiment le certificat de cette
     empreinte (le TLS prouve la possession de la clé privée)."""
@@ -688,7 +703,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             emit("receive", status="error", message=f"Pas assez de place pour recevoir l'envoi de {alias}")
             return self.reply(403)
 
-        trusted = fp in SETTINGS["trusted"]
+        trusted = fp in SETTINGS["trusted"] and safe_network(self.connection)
         if not trusted and not PROMPT_LIMIT.allow(ip):
             return self.reply(429)
 

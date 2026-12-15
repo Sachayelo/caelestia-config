@@ -1,0 +1,5 @@
+#!/bin/sh
+# NetworkManager : recalcule les réseaux sûrs du pare-feu à chaque changement.
+case "$2" in
+    up|down|dhcp4-change|dhcp6-change) exec /usr/local/lib/pare-feu/sync ;;
+esac

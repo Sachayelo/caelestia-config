@@ -1,0 +1,21 @@
+#!/bin/sh
+# Met dans le set « surs » les interfaces connectées à un réseau listé dans
+# /etc/pare-feu/reseaux-surs (nom du Wi-Fi ou nom de la connexion, un par ligne),
+# et écrit leurs adresses dans /run/pare-feu/adresses-sures : localsend-widget
+# n'accepte automatiquement les appareils de confiance que sur ces adresses.
+# Appelé par NetworkManager à chaque changement de réseau et au démarrage du pare-feu.
+LISTE=/etc/pare-feu/reseaux-surs
+ADR=/run/pare-feu/adresses-sures
+mkdir -p /run/pare-feu
+tmp=$(mktemp /run/pare-feu/.adr.XXXXXX)
+nft list table inet pare-feu >/dev/null 2>&1 && nft flush set inet pare-feu surs
+nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null | while IFS=: read -r uuid dev; do
+    [ -n "$dev" ] || continue
+    nom=$(nmcli -g connection.id connection show uuid "$uuid" 2>/dev/null)
+    ssid=$(nmcli -g 802-11-wireless.ssid connection show uuid "$uuid" 2>/dev/null)
+    if grep -qxF -- "$nom" "$LISTE" 2>/dev/null || { [ -n "$ssid" ] && grep -qxF -- "$ssid" "$LISTE" 2>/dev/null; }; then
+        nft add element inet pare-feu surs "{ \"$dev\" }" 2>/dev/null
+        ip -o addr show dev "$dev" | awk '{split($4, a, "/"); print a[1]}' >> "$tmp"
+    fi
+done
+chmod 644 "$tmp" && mv -f "$tmp" "$ADR"

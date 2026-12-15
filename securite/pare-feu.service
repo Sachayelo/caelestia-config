@@ -1,0 +1,14 @@
+[Unit]
+Description=Pare-feu de la machine (caelestia-config/securite)
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/nft -f /etc/pare-feu/pare-feu.nft
+ExecStartPost=-/usr/local/lib/pare-feu/sync
+ExecStop=/usr/bin/nft delete table inet pare-feu
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,557 @@
+--- a/shell.qml
++++ b/shell.qml
+@@ -9,6 +9,7 @@
+ import "modules/background"
+ import "modules/areapicker"
+ import "modules/lock"
++import "modules/themepicker"
+ import QtQuick
+ import Quickshell
+ import qs.services
+@@ -30,6 +31,7 @@
+     Background {}
+     Drawers {}
+     AreaPicker {}
++    ThemePicker {}
+     Lock {
+         id: lock
+     }
+--- a/modules/themepicker/ThemePicker.qml
++++ b/modules/themepicker/ThemePicker.qml
+@@ -0,0 +1,536 @@
++pragma ComponentBehavior: Bound
++
++import QtQuick
++import Quickshell
++import Quickshell.Io
++import Quickshell.Wayland
++import Caelestia.Config
++import qs.components
++import qs.components.containers
++import qs.services
++
++// Sélecteur de thèmes plein écran (Super+W, IPC `themes toggle`).
++// Chargé seulement quand il est ouvert. La liste vient du dernier `theme --json` gardé sur disque,
++// rafraîchie une fois l'animation d'ouverture finie. Que des aperçus en cache, jamais les fonds 4K.
++Scope {
++    id: scope
++
++    readonly property string themeBin: Quickshell.env("HOME") + "/.config/caelestia/bin/theme"
++
++    LazyLoader {
++        id: loader
++
++        property bool closing
++
++        StyledWindow {
++            id: win
++
++            screen: Quickshell.screens.find(s => s.name === Hypr.focusedMonitor?.name) ?? Quickshell.screens[0]
++            name: "themes"
++            color: "transparent"
++            WlrLayershell.exclusionMode: ExclusionMode.Ignore
++            WlrLayershell.layer: WlrLayer.Overlay
++            WlrLayershell.keyboardFocus: loader.closing ? WlrKeyboardFocus.None : WlrKeyboardFocus.Exclusive
++
++            anchors.top: true
++            anchors.bottom: true
++            anchors.left: true
++            anchors.right: true
++
++            Picker {
++                anchors.fill: parent
++                closing: loader.closing
++                themeBin: scope.themeBin
++                onCloseRequested: loader.closing = true
++                onFadedOut: loader.active = false
++            }
++        }
++    }
++
++    function open(): void {
++        loader.closing = false;
++        loader.activeAsync = true;
++    }
++
++    function close(): void {
++        if (loader.active)
++            loader.closing = true;
++    }
++
++    IpcHandler {
++        function open(): void {
++            scope.open();
++        }
++
++        function close(): void {
++            scope.close();
++        }
++
++        function toggle(): void {
++            if (loader.active && !loader.closing)
++                scope.close();
++            else
++                scope.open();
++        }
++
++        target: "themes"
++    }
++
++    component Picker: Item {
++        id: root
++
++        required property bool closing
++        required property string themeBin
++
++        signal closeRequested
++        signal fadedOut
++
++        property string listText
++        property var themes: []
++        property var wallIndex: ({})
++        readonly property string activeName: ThemeStyle.data.theme ?? ""
++
++        // `target` est un compteur sans limite (le carrousel boucle) ; `view` le suit en douceur et
++        // place à lui seul tous les panneaux : une seule animation, reprise en vol si on enchaîne.
++        property int target: 0
++        property real view: target
++        readonly property int count: themes.length
++        readonly property int index: count ? ((target % count) + count) % count : 0
++        readonly property var theme: themes[index] ?? null
++        readonly property var walls: theme?.wallpapers ?? []
++        readonly property int wall: wallOf(theme)
++        readonly property var current: walls[wall] ?? null
++        // 1 quand le carrousel est posé, 0 pendant le passage d'un thème à l'autre
++        readonly property real settled: Math.max(0, 1 - Math.abs(view - target) * 2.5)
++
++        property bool ready
++        property real appear: ready && !closing ? 1 : 0
++
++        function wallOf(t: var): int {
++            if (!t)
++                return 0;
++            if (wallIndex[t.name] !== undefined)
++                return wallIndex[t.name];
++            const last = ThemeStyle.data.derniers?.[t.name];
++            return Math.max(0, t.wallpapers.findIndex(w => w.path === last));
++        }
++
++        function step(d: int): void {
++            if (count > 2)
++                target += d;
++            else
++                target = Math.max(0, Math.min(count - 1, target + d));
++        }
++
++        function stepWall(d: int): void {
++            if (walls.length > 1)
++                setWall((wall + d + walls.length) % walls.length);
++        }
++
++        function setWall(i: int): void {
++            const w = Object.assign({}, wallIndex);
++            w[theme.name] = i;
++            wallIndex = w;
++        }
++
++        function apply(): void {
++            if (!theme)
++                return;
++            // Thème sans fond : ouvre son dossier pour y glisser des images
++            Quickshell.execDetached(current ? [root.themeBin, "fond", current.path] : ["xdg-open", theme.folder]);
++            root.closeRequested();
++        }
++
++        // Ne touche au modèle que si la liste a vraiment changé : sinon tout serait recréé
++        function load(text: string): void {
++            if (!text || text === listText)
++                return;
++            try {
++                const t = JSON.parse(text);
++                const keep = theme?.name ?? activeName;
++                listText = text;
++                follow.enabled = false;
++                themes = t;
++                target = Math.max(0, t.findIndex(x => x.name === keep));
++                follow.enabled = true;
++            } catch (e) {
++                console.warn("themes:", e);
++            }
++        }
++
++        Component.onCompleted: {
++            load(saved.text());
++            ready = true;
++        }
++
++        focus: true
++        Keys.onPressed: event => {
++            if (event.key === Qt.Key_Escape || (event.key === Qt.Key_W && (event.modifiers & Qt.MetaModifier)))
++                root.closeRequested();
++            else if (event.key === Qt.Key_Left || event.key === Qt.Key_Q || event.key === Qt.Key_A || event.key === Qt.Key_Backtab)
++                root.step(-1);
++            else if (event.key === Qt.Key_Right || event.key === Qt.Key_D || event.key === Qt.Key_Tab)
++                root.step(1);
++            else if (event.key === Qt.Key_Up || event.key === Qt.Key_Z)
++                root.stepWall(-1);
++            else if (event.key === Qt.Key_Down || event.key === Qt.Key_S)
++                root.stepWall(1);
++            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
++                root.apply();
++            else
++                return;
++            event.accepted = true;
++        }
++
++        onAppearChanged: {
++            if (closing && appear === 0)
++                fadedOut();
++            else if (appear === 1)
++                refresh.running = true;
++        }
++
++        Behavior on appear {
++            NumberAnimation {
++                duration: root.closing ? 200 : 480
++                easing.type: root.closing ? Easing.InQuad : Easing.OutQuart
++            }
++        }
++
++        Behavior on view {
++            id: follow
++
++            NumberAnimation {
++                duration: 420
++                easing.type: Easing.OutQuart
++            }
++        }
++
++        FileView {
++            id: saved
++
++            path: `${Quickshell.env("XDG_CACHE_HOME") || Quickshell.env("HOME") + "/.cache"}/caelestia/themes/liste.json`
++            blockLoading: true
++            printErrors: false
++        }
++
++        Process {
++            id: refresh
++
++            command: [root.themeBin, "--json"]
++            stdout: StdioCollector {
++                onStreamFinished: root.load(text.trim())
++            }
++        }
++
++        // Fond : miniature déjà floutée du fond choisi, étirée (aucun flou calculé à l'affichage)
++        Rectangle {
++            readonly property color tint: root.current ? "#000000" : (root.theme?.colours[2] ?? "#333333")
++
++            anchors.fill: parent
++            color: Qt.rgba(tint.r * 0.35, tint.g * 0.35, tint.b * 0.35, 1)
++            opacity: root.appear
++
++            Behavior on color {
++                ColorAnimation {
++                    duration: 320
++                }
++            }
++        }
++
++        Item {
++            id: backdrop
++
++            readonly property string want: root.current?.blur ?? ""
++            property bool second
++
++            anchors.fill: parent
++            opacity: root.appear * 0.45
++
++            onWantChanged: {
++                const next = second ? backA : backB;
++                next.source = want ? `file://${want}` : "";
++                second = !second;
++            }
++
++            Image {
++                id: backA
++
++                anchors.fill: parent
++                fillMode: Image.PreserveAspectCrop
++                asynchronous: true
++            }
++
++            Image {
++                id: backB
++
++                anchors.fill: parent
++                fillMode: Image.PreserveAspectCrop
++                asynchronous: true
++                opacity: backdrop.second ? 1 : 0
++                visible: opacity > 0
++
++                Behavior on opacity {
++                    NumberAnimation {
++                        duration: 320
++                    }
++                }
++            }
++        }
++
++        MouseArea {
++            property real turned
++
++            anchors.fill: parent
++            onClicked: root.closeRequested()
++            // Pavé tactile : on cumule, un cran de molette = un thème
++            onWheel: wheel => {
++                turned += wheel.angleDelta.y || wheel.angleDelta.x;
++                if (Math.abs(turned) >= 120) {
++                    root.step(turned > 0 ? -1 : 1);
++                    turned = 0;
++                }
++            }
++        }
++
++        Item {
++            id: strip
++
++            readonly property real skew: 0.16
++            readonly property real cardH: Math.round(Math.min(root.height * 0.52, root.width * 0.3))
++            readonly property real lean: skew * cardH
++            readonly property real big: Math.round(cardH * 16 / 9 - lean)
++            readonly property real slim: Math.round(cardH * 0.3)
++            readonly property real gap: 14
++
++            // Décalage du centre d'un panneau à `r` crans du milieu : les bords restent à `gap`
++            function offset(r: real): real {
++                const a = Math.abs(r);
++                const first = (big + slim) / 2 + gap;
++                return Math.sign(r) * (a <= 1 ? a * first : first + (a - 1) * (slim + gap));
++            }
++
++            anchors.horizontalCenter: parent.horizontalCenter
++            y: Math.round((parent.height - cardH) / 2 - parent.height * 0.05)
++            width: parent.width
++            height: cardH
++
++            Repeater {
++                model: root.themes
++
++                Item {
++                    id: card
++
++                    required property var modelData
++                    required property int index
++
++                    readonly property int n: root.count
++                    readonly property real rel: {
++                        const d = index - root.view;
++                        if (n < 3)
++                            return d;
++                        return d - n * Math.round(d / n);
++                    }
++                    readonly property real far: Math.abs(rel)
++                    readonly property real near: Math.max(0, 1 - far)
++                    readonly property real shapeW: strip.slim + (strip.big - strip.slim) * near
++                    // Arrivée en éventail : le centre d'abord, les côtés ensuite
++                    readonly property real come: Math.max(0, Math.min(1, root.appear * (1 + far * 0.3) - far * 0.3))
++
++                    readonly property var shown: modelData.wallpapers[root.wallOf(modelData)] ?? null
++                    readonly property string want: shown ? `file://${shown.preview}` : ""
++                    property int shownIndex: -1
++
++                    onWantChanged: show()
++                    Component.onCompleted: show()
++
++                    function show(): void {
++                        const i = root.wallOf(modelData);
++                        if (shownIndex < 0 || !want) {
++                            imgA.source = want;
++                        } else {
++                            if (flip.running)
++                                flip.complete();
++                            fx.dir = i > shownIndex ? 1 : -1;
++                            imgB.source = want;
++                            if (imgB.status === Image.Ready)
++                                flip.start();
++                        }
++                        shownIndex = i;
++                    }
++
++                    width: shapeW + strip.lean
++                    height: strip.height
++                    x: strip.width / 2 - width / 2 + strip.offset(rel)
++                    y: (1 - come) * 90 * (index % 2 ? -1 : 1)
++                    opacity: come * (n < 3 ? 1 : Math.max(0, Math.min(1, (n / 2 - far) * 2)))
++                    visible: opacity > 0 && x < strip.width && x + width > 0
++
++                    Image {
++                        id: imgA
++
++                        asynchronous: true
++                        visible: false
++                    }
++
++                    Image {
++                        id: imgB
++
++                        asynchronous: true
++                        visible: false
++                        onStatusChanged: if (status === Image.Ready && source.toString() && fx.slide === 0)
++                            flip.start()
++                    }
++
++                    ShaderEffect {
++                        id: fx
++
++                        property real shapeW: card.shapeW
++                        property real chosen: card.near
++                        property real slide: 0
++                        property real dir: 1
++                        property real radius: card.modelData.angular ? 0 : 18
++                        property real skew: strip.skew
++                        property real hasTex: imgA.status === Image.Ready ? 1 : 0
++                        property size dims: Qt.size(width, height)
++                        property size aspects: Qt.size(imgA.implicitWidth / Math.max(1, imgA.implicitHeight), imgB.implicitWidth / Math.max(1, imgB.implicitHeight))
++                        property color accent: card.modelData.colours[1] ?? "#ffffff"
++                        property color base: card.modelData.colours[0] ?? "#222222"
++                        property color base2: card.modelData.colours[2] ?? "#444444"
++                        property var texA: imgA
++                        property var texB: imgB
++
++                        anchors.fill: parent
++                        fragmentShader: Qt.resolvedUrl("../../assets/shaders/theme-card.frag.qsb")
++                    }
++
++                    SequentialAnimation {
++                        id: flip
++
++                        NumberAnimation {
++                            target: fx
++                            property: "slide"
++                            from: 0
++                            to: 1
++                            duration: 380
++                            easing.type: Easing.OutQuart
++                        }
++                        ScriptAction {
++                            // B (déjà en mémoire) devient A, sans image vide entre les deux
++                            script: {
++                                imgA.source = imgB.source;
++                                fx.slide = 0;
++                            }
++                        }
++                    }
++
++                    MaterialIcon {
++                        anchors.centerIn: parent
++                        visible: !card.shown
++                        text: "add_photo_alternate"
++                        color: card.modelData.colours[1] ?? "#ffffff"
++                        fontStyle: Tokens.font.icon.extraLarge
++                    }
++
++                    MouseArea {
++                        anchors.centerIn: parent
++                        width: card.shapeW
++                        height: parent.height
++                        cursorShape: Qt.PointingHandCursor
++                        onClicked: {
++                            if (card.index === root.index)
++                                root.apply();
++                            else
++                                root.target += Math.round(card.rel + root.view - root.target);
++                        }
++                    }
++                }
++            }
++        }
++
++        // Photo de profil, nom, points : s'effacent pendant le passage d'un thème à l'autre
++        Column {
++            id: caption
++
++            anchors.horizontalCenter: parent.horizontalCenter
++            y: strip.y + strip.height + Tokens.padding.extraLarge * 1.5
++            spacing: Tokens.spacing.medium
++            opacity: root.settled * Math.max(0, (root.appear - 0.4) / 0.6)
++            transform: Translate {
++                y: (1 - caption.opacity) * 14
++            }
++
++            Row {
++                anchors.horizontalCenter: parent.horizontalCenter
++                spacing: Tokens.spacing.large
++
++                StyledClippingRect {
++                    anchors.verticalCenter: parent.verticalCenter
++                    visible: !!root.theme?.pfp
++                    width: 52
++                    height: 52
++                    radius: root.theme?.angular ? 0 : 26
++                    color: "transparent"
++
++                    Image {
++                        anchors.fill: parent
++                        source: root.theme?.pfp ? `file://${root.theme.pfp}` : ""
++                        sourceSize: Qt.size(104, 104)
++                        fillMode: Image.PreserveAspectCrop
++                        asynchronous: true
++                    }
++                }
++
++                StyledText {
++                    anchors.verticalCenter: parent.verticalCenter
++                    text: root.theme?.name ?? ""
++                    color: "#ffffff"
++                    font.family: root.theme?.font || Tokens.font.headline.large.family
++                    font.pointSize: Tokens.font.headline.large.pointSize * 1.3
++                    font.weight: Font.DemiBold
++                }
++
++                // Thème en place
++                MaterialIcon {
++                    anchors.verticalCenter: parent.verticalCenter
++                    visible: !!root.theme && root.theme.name === root.activeName
++                    text: "check_circle"
++                    color: root.theme?.colours[1] ?? "#ffffff"
++                    fontStyle: Tokens.font.icon.large
++                }
++            }
++
++            // Points : fonds du thème (↑ ↓)
++            Row {
++                anchors.horizontalCenter: parent.horizontalCenter
++                spacing: 6
++                visible: root.walls.length > 1
++
++                Repeater {
++                    model: root.walls.length
++
++                    Rectangle {
++                        required property int index
++
++                        width: index === root.wall ? 26 : 8
++                        height: 8
++                        radius: root.theme?.angular ? 0 : 4
++                        color: index === root.wall ? (root.theme?.colours[1] ?? "#ffffff") : "#66ffffff"
++
++                        Behavior on width {
++                            NumberAnimation {
++                                duration: 200
++                                easing.type: Easing.OutCubic
++                            }
++                        }
++
++                        MouseArea {
++                            anchors.fill: parent
++                            anchors.margins: -4
++                            onClicked: root.setWall(parent.index)
++                        }
++                    }
++                }
++            }
++        }
++    }
++}

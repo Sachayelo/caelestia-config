@@ -1,0 +1,235 @@
+--- a/modules/dashboard/dash/DateTime.qml
++++ b/modules/dashboard/dash/DateTime.qml
+@@ -25,14 +25,14 @@
+             Layout.alignment: Qt.AlignHCenter
+             text: Time.hourStr
+             color: Colours.palette.m3secondary
+-            font: Tokens.font.clock.size(28).weight(Font.DemiBold).build()
++            font: ThemeStyle.clock(Tokens.font.clock.size(28).weight(Font.DemiBold).build())
+         }
+ 
+         StyledText {
+             Layout.alignment: Qt.AlignHCenter
+             text: "•••"
+             color: Colours.palette.m3primary
+-            font: Tokens.font.clock.size(28 * 0.9).build()
++            font: ThemeStyle.clock(Tokens.font.clock.size(28 * 0.9).build())
+         }
+ 
+         StyledText {
+@@ -40,7 +40,7 @@
+             Layout.alignment: Qt.AlignHCenter
+             text: Time.minuteStr
+             color: Colours.palette.m3secondary
+-            font: Tokens.font.clock.size(28).weight(Font.DemiBold).build()
++            font: ThemeStyle.clock(Tokens.font.clock.size(28).weight(Font.DemiBold).build())
+         }
+ 
+         Loader {
+@@ -53,7 +53,7 @@
+             sourceComponent: StyledText {
+                 text: "•••"
+                 color: Colours.palette.m3primary
+-                font: Tokens.font.clock.size(28 * 0.9).build()
++                font: ThemeStyle.clock(Tokens.font.clock.size(28 * 0.9).build())
+             }
+         }
+         Loader {
+@@ -66,7 +66,7 @@
+             sourceComponent: StyledText {
+                 text: Time.format("ss")
+                 color: Colours.palette.m3secondary
+-                font: Tokens.font.clock.size(28).weight(Font.DemiBold).build()
++                font: ThemeStyle.clock(Tokens.font.clock.size(28).weight(Font.DemiBold).build())
+             }
+         }
+ 
+@@ -80,7 +80,7 @@
+             sourceComponent: StyledText {
+                 text: Time.amPmStr
+                 color: Colours.palette.m3primary
+-                font: Tokens.font.clock.size(18).weight(Font.DemiBold).build()
++                font: ThemeStyle.clock(Tokens.font.clock.size(18).weight(Font.DemiBold).build())
+             }
+         }
+     }
+--- a/modules/background/DesktopClock.qml
++++ b/modules/background/DesktopClock.qml
+@@ -82,13 +82,13 @@
+ 
+                 StyledText {
+                     text: Time.hourStr
+-                    font: Tokens.font.clock.size(Tokens.font.headline.medium.pointSize * 3 * root.clockScale).weight(Font.Bold).build()
++                    font: ThemeStyle.clock(Tokens.font.clock.size(Tokens.font.headline.medium.pointSize * 3 * root.clockScale).weight(Font.Bold).build())
+                     color: root.safePrimary
+                 }
+ 
+                 StyledText {
+                     text: ":"
+-                    font: Tokens.font.clock.size(Tokens.font.headline.medium.pointSize * 3 * root.clockScale).build()
++                    font: ThemeStyle.clock(Tokens.font.clock.size(Tokens.font.headline.medium.pointSize * 3 * root.clockScale).build())
+                     color: root.safeTertiary
+                     opacity: 0.8
+                     Layout.topMargin: -Tokens.padding.large * 1.5 * root.clockScale
+@@ -96,7 +96,7 @@
+ 
+                 StyledText {
+                     text: Time.minuteStr
+-                    font: Tokens.font.clock.size(Tokens.font.headline.medium.pointSize * 3 * root.clockScale).weight(Font.Bold).build()
++                    font: ThemeStyle.clock(Tokens.font.clock.size(Tokens.font.headline.medium.pointSize * 3 * root.clockScale).weight(Font.Bold).build())
+                     color: root.safeSecondary
+                 }
+ 
+@@ -110,7 +110,7 @@
+ 
+                     sourceComponent: StyledText {
+                         text: Time.amPmStr
+-                        font: Tokens.font.clock.size(Tokens.font.title.medium.pointSize * root.clockScale).build()
++                        font: ThemeStyle.clock(Tokens.font.clock.size(Tokens.font.title.medium.pointSize * root.clockScale).build())
+                         color: root.safeSecondary
+                     }
+                 }
+@@ -131,19 +131,19 @@
+ 
+                 StyledText {
+                     text: Time.format("MMMM").toUpperCase()
+-                    font: Tokens.font.clock.size(Tokens.font.title.medium.pointSize * root.clockScale).letterSpacing(4).weight(Font.Bold).build()
++                    font: ThemeStyle.clock(Tokens.font.clock.size(Tokens.font.title.medium.pointSize * root.clockScale).letterSpacing(4).weight(Font.Bold).build())
+                     color: root.safeSecondary
+                 }
+ 
+                 StyledText {
+                     text: Time.format("dd")
+-                    font: Tokens.font.clock.size(Tokens.font.headline.medium.pointSize * root.clockScale).letterSpacing(2).weight(Font.Medium).build()
++                    font: ThemeStyle.clock(Tokens.font.clock.size(Tokens.font.headline.medium.pointSize * root.clockScale).letterSpacing(2).weight(Font.Medium).build())
+                     color: root.safePrimary
+                 }
+ 
+                 StyledText {
+                     text: Time.format("dddd")
+-                    font: Tokens.font.clock.size(Tokens.font.body.large.pointSize * root.clockScale).letterSpacing(2).build()
++                    font: ThemeStyle.clock(Tokens.font.clock.size(Tokens.font.body.large.pointSize * root.clockScale).letterSpacing(2).build())
+                     color: root.safeSecondary
+                 }
+             }
+--- a/components/controls/StyledSlider.qml
++++ b/components/controls/StyledSlider.qml
+@@ -96,7 +96,7 @@
+             anchors.verticalCenter: parent.verticalCenter
+             asynchronous: true
+ 
+-            sourceComponent: root.wavy ? waveComp : lineComp
++            sourceComponent: root.wavy && !ThemeStyle.angular ? waveComp : lineComp
+         }
+ 
+         Component {
+--- a/components/controls/StyledProgressBar.qml
++++ b/components/controls/StyledProgressBar.qml
+@@ -217,7 +217,7 @@
+         implicitHeight: lineWidth * amplitudeMultiplier * 2 + lineWidth
+ 
+         lineWidth: parent.height
+-        amplitudeMultiplier: root.wavy ? root.waveAmplitude : 0
++        amplitudeMultiplier: root.wavy && !ThemeStyle.angular ? root.waveAmplitude : 0
+         frequency: root.waveFrequency
+         startX: x
+         fullLength: parent.width
+--- a/components/controls/CircularProgress.qml
++++ b/components/controls/CircularProgress.qml
+@@ -80,7 +80,7 @@
+         fullAngle: root.sweepAngle
+         value: root.clampedVal
+         frequency: 8
+-        amplitudeMultiplier: root.wavy ? 0.5 : 0
++        amplitudeMultiplier: root.wavy && !ThemeStyle.angular ? 0.5 : 0
+ 
+         Anim on waveProgress {
+             id: waveProgAnim
+--- a/components/widgets/WavyTopRect.qml
++++ b/components/widgets/WavyTopRect.qml
+@@ -8,7 +8,7 @@
+ 
+     property color color: Colours.palette.m3surfaceContainer
+     property int waves: 4
+-    property real amplitude: 3
++    property real amplitude: ThemeStyle.angular ? 0 : 3
+ 
+     readonly property real waveHeight: amplitude * 2
+ 
+--- a/modules/dashboard/dash/Media.qml
++++ b/modules/dashboard/dash/Media.qml
+@@ -174,7 +174,8 @@
+ 
+         playing: Players.active?.isPlaying ?? false
+         speed: Audio.beatTracker.bpm / Config.general.mediaGifSpeedAdjustment // qmllint disable unresolved-type
+-        source: Paths.absolutePath(Config.paths.mediaGif)
++        source: ThemeStyle.hideMediaGif ? "" : ThemeStyle.mediaGif ? `file://${ThemeStyle.mediaGif}` : Paths.absolutePath(Config.paths.mediaGif)
++        visible: !ThemeStyle.hideMediaGif
+         asynchronous: true
+         fillMode: AnimatedImage.PreserveAspectFit
+     }
+--- a/modules/session/Content.qml
++++ b/modules/session/Content.qml
+@@ -57,7 +57,7 @@
+         playing: visible
+         asynchronous: true
+         speed: Config.general.sessionGifSpeed
+-        source: Paths.absolutePath(Config.paths.sessionGif)
++        source: ThemeStyle.sessionGif ? `file://${ThemeStyle.sessionGif}` : Paths.absolutePath(Config.paths.sessionGif)
+         fillMode: AnimatedImage.PreserveAspectFit
+     }
+ 
+--- a/services/ThemeStyle.qml
++++ b/services/ThemeStyle.qml
+@@ -0,0 +1,51 @@
++pragma Singleton
++
++import QtQuick
++import Quickshell
++import Quickshell.Io
++
++// Petits réglages du thème actif, lus dans l'état écrit par bin/theme (theme.conf) :
++//   police=…        horloges du dashboard et du bureau
++//   style=anguleux  pas de vagues (curseurs, barres, jauges, écran de verrouillage)
++//   media.gif       GIF sous le lecteur du dashboard (sans lui, en style anguleux : aucun)
++//   session.gif     personnage qui tourne dans le menu Éteindre
++// En mémoire uniquement : ne touche pas à shell.json.
++Singleton {
++    id: root
++
++    readonly property var data: {
++        try {
++            return JSON.parse(state.text());
++        } catch (e) {
++            return {};
++        }
++    }
++    readonly property string family: data.police ?? ""
++    readonly property bool angular: data.style === "anguleux"
++    readonly property string mediaGif: data.gif ?? ""
++    readonly property bool hideMediaGif: angular && !mediaGif
++    readonly property string sessionGif: data.session ?? ""
++
++    // Même police que `base`, avec la famille du thème si elle en a une
++    function clock(base: font): font {
++        if (!family)
++            return base;
++        return Qt.font({
++            family: family,
++            pointSize: base.pointSize,
++            weight: base.weight,
++            letterSpacing: base.letterSpacing,
++            italic: base.italic
++        });
++    }
++
++    FileView {
++        id: state
++
++        path: Quickshell.env("HOME") + "/.local/state/caelestia/theme-actuel.json"
++        watchChanges: true
++        blockLoading: true
++        printErrors: false
++        onFileChanged: reload()
++    }
++}

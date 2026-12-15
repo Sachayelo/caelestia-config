@@ -12,3 +12,18 @@ hypr-local.lua
 *.webm
 *.mov
 *.avi
+__pycache__/
+
+# Extraits des jeux (usage perso) : jamais dans le dépôt
+themes/*/son.*
+themes/*/sons/
+themes/ULTRAKILL/media.gif
+themes/Deltarune/media.gif
+themes/Deltarune/session.gif
+themes/Minecraft/media.gif
+themes/Minecraft/session.gif
+themes/Minecraft/firefox.png
+themes/Minecraft/fonds/
+themes/Minecraft/firefox-autres/
+themes/Persona 3 Reload/media.gif
+themes/Persona 3 Reload/session.gif

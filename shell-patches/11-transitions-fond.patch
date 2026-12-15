@@ -1,0 +1,206 @@
+--- a/modules/background/Wallpaper.qml
++++ b/modules/background/Wallpaper.qml
+@@ -1,6 +1,8 @@
+ pragma ComponentBehavior: Bound
+ 
+ import QtQuick
++import Quickshell
++import Quickshell.Io
+ import Caelestia.Config
+ import Caelestia.I18n
+ import qs.components
+@@ -14,23 +16,153 @@
+ 
+     property string source: Wallpapers.current
+     property CachingImage current
++    property CachingImage previous
+     property bool completed
+ 
++    // Transition propre au thème du fond (themes/<dossier>/theme.conf : transition=…)
++    readonly property var modes: ({
++            fondu: [0, 700],
++            encre: [1, 1100],
++            pixels: [2, 1200],
++            lame: [3, 650],
++            brume: [4, 1500],
++            bandes: [5, 1000],
++            fontaine: [6, 1400],
++            reload: [7, 1300],
++            bris: [8, 1500]
++        })
++    property var next: modes.fondu
++    property color edge: "white"
++    property bool nextFitZone
++
++    // Zone visible (hors barre et cadre), pour les fonds en cadrage=zone
++    readonly property var reserved: Hypr.monitorFor((QsWindow.window as QsWindow)?.screen)?.lastIpcObject?.reserved ?? [0, 0, 0, 0]
++    readonly property vector4d zone: width > 0 && height > 0 ? Qt.vector4d(reserved[0] / width, reserved[1] / height, (width - reserved[0] - reserved[2]) / width, (height - reserved[1] - reserved[3]) / height) : Qt.vector4d(0, 0, 1, 1)
++
++    function boxFor(img: var): vector4d {
++        return img && img.fitZone ? zone : Qt.vector4d(0, 0, 1, 1);
++    }
++
++    function readTransition(path: string): void {
++        next = modes.fondu;
++        nextFitZone = false;
++        edge = Colours.palette.m3primary;
++        const dir = Paths.wallsdir + "/";
++        if (!path.startsWith(dir))
++            return;
++        const rest = path.slice(dir.length);
++        if (!rest.includes("/"))
++            return;
++        themeConf.path = "";
++        themeConf.path = `${Paths.home}/.config/caelestia/themes/${rest.slice(0, rest.indexOf("/"))}/theme.conf`;
++        const text = themeConf.text();
++        const t = /^\s*transition\s*=\s*([a-zé, ]+)/m.exec(text);
++        // plusieurs noms séparés par des virgules : une au hasard
++        const names = t ? t[1].split(",").map(n => n.trim()).filter(n => modes[n]) : [];
++        if (names.length)
++            next = modes[names[Math.floor(Math.random() * names.length)]];
++        const c = /^\s*(?:bord|couleur)\s*=\s*(#[0-9a-fA-F]{6})/m.exec(text);
++        if (c)
++            edge = c[1];
++        nextFitZone = /^\s*cadrage\s*=\s*zone/m.test(text);
++    }
++
+     onSourceChanged: {
+-        if (!source)
++        if (!source) {
+             current = null;
+-        else
+-            current = imgComp.createObject(this, {
+-                path: source
+-            });
++            return;
++        }
++        if (previous && previous !== current)
++            previous.destroy(); // changement pendant une transition : on coupe court
++        swap.stop();
++        previous = current;
++        readTransition(source);
++        fx.mode = previous ? next[0] : 0;
++        fx.progress = previous ? 0 : 1;
++        current = imgComp.createObject(this, {
++            path: source,
++            fitZone: nextFitZone
++        });
++        if (current.status === Image.Ready) // déjà en cache : pas de signal « prête »
++            startTransition();
++    }
++
++    function startTransition(): void {
++        if (!previous) {
++            fx.progress = 1;
++            fadeIn.start();
++            return;
++        }
++        fx.seed = Math.random() * 10;
++        fx.origin = Qt.point(0.25 + Math.random() * 0.5, 0.25 + Math.random() * 0.5);
++        swap.duration = next[1];
++        swap.start();
++    }
++
++    FileView {
++        id: themeConf
++
++        blockLoading: true
++        printErrors: false
++    }
++
++    ShaderEffect {
++        id: fx
++
++        property var fromTex: root.previous ?? root.current
++        property var toTex: root.current
++        property real progress: 1
++        property real mode: 0
++        property real screenAspect: width / Math.max(1, height)
++        property real fromAspect: fromTex && fromTex.implicitHeight > 0 ? fromTex.implicitWidth / fromTex.implicitHeight : screenAspect
++        property real toAspect: toTex && toTex.implicitHeight > 0 ? toTex.implicitWidth / toTex.implicitHeight : screenAspect
++        property real seed: 0
++        property color edge: root.edge
++        property point origin: Qt.point(0.5, 0.5)
++        property vector4d fromBox: root.boxFor(fromTex)
++        property vector4d toBox: root.boxFor(toTex)
++        property real fromFit: fromTex?.fitZone ? 1 : 0
++        property real toFit: toTex?.fitZone ? 1 : 0
++
++        anchors.fill: parent
++        visible: !!root.current
++        opacity: 0
++        fragmentShader: Qt.resolvedUrl("../../assets/shaders/wallpaper-transition.frag.qsb")
++
++        Anim on opacity {
++            id: fadeIn
++
++            type: Anim.SlowEffects
++            running: false
++            from: 0
++            to: 1
++        }
++
++        NumberAnimation on progress {
++            id: swap
++
++            running: false
++            from: 0
++            to: 1
++            easing.type: Easing.Linear
++            onFinished: {
++                if (root.previous && root.previous !== root.current)
++                    root.previous.destroy();
++                root.previous = null;
++            }
++        }
+     }
+ 
+     Component.onCompleted: {
+         if (source)
+             Qt.callLater(() => {
++                readTransition(source);
+                 current = imgComp.createObject(this, {
+-                    path: source
++                    path: source,
++                    fitZone: nextFitZone
+                 });
++                if (current.status === Image.Ready)
++                    startTransition();
+                 completed = true;
+             });
+     }
+@@ -107,28 +239,15 @@
+         CachingImage {
+             id: img
+ 
+-            anchors.fill: parent
++            // Texture du shader de transition, jamais dessinée directement
++            property bool fitZone
+ 
+-            opacity: 0
++            anchors.fill: parent
++            visible: false
+ 
+             onStatusChanged: {
+-                if (status === Image.Ready)
+-                    anim.start();
+-            }
+-
+-            Anim on opacity {
+-                id: anim
+-
+-                type: Anim.SlowEffects
+-                running: false
+-                from: 0
+-                to: 1
+-            }
+-
+-            Timer {
+-                running: root.current !== img && root.current?.status === Image.Ready
+-                interval: anim.duration
+-                onTriggered: img.destroy()
++                if (status === Image.Ready && root.current === img)
++                    root.startTransition();
+             }
+         }
+     }

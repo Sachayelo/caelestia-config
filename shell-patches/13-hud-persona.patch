@@ -1,0 +1,250 @@
+--- a/modules/background/Background.qml
++++ b/modules/background/Background.qml
+@@ -57,6 +57,29 @@
+             }
+         }
+ 
++        // Heure sombre (minuit à une heure) : le monde vire au vert, comme dans Persona 3
++        Loader {
++            anchors.fill: parent
++            active: ThemeStyle.hud === "persona"
++
++            sourceComponent: Item {
++                Rectangle {
++                    anchors.fill: parent
++                    visible: hud.darkHour
++                    color: "#00b060"
++                    opacity: 0.22
++                }
++
++                PersonaHud {
++                    id: hud
++
++                    anchors.left: parent.left
++                    anchors.bottom: parent.bottom
++                    anchors.bottomMargin: 34
++                }
++            }
++        }
++
+         Loader {
+             id: clockLoader
+ 
+--- a/services/ThemeStyle.qml
++++ b/services/ThemeStyle.qml
+@@ -25,6 +25,7 @@
+     readonly property string mediaGif: data.gif ?? ""
+     readonly property bool hideMediaGif: angular && !mediaGif
+     readonly property string sessionGif: data.session ?? ""
++    readonly property string hud: data.hud ?? "" // hud=persona : date et lune sur le bureau
+ 
+     // Même police que `base`, avec la famille du thème si elle en a une
+     function clock(base: font): font {
+--- a/modules/background/PersonaHud.qml
++++ b/modules/background/PersonaHud.qml
+@@ -0,0 +1,205 @@
++pragma ComponentBehavior: Bound
++
++import QtQuick
++import Quickshell
++import qs.services
++
++// Bureau façon Persona 3 Reload : date penchée, moment de la journée, phase de la lune.
++// Affiché si le thème contient hud=persona. Se met à jour une fois par heure : aucun coût au repos.
++Item {
++    id: root
++
++    readonly property date now: clock.date
++    readonly property int hour: clock.hours
++    readonly property bool darkHour: hour === 0 // l'heure cachée, entre minuit et une heure
++    readonly property color accent: darkHour ? "#7dffb0" : Colours.palette.m3primary
++    readonly property string moment: hour < 1 ? "HEURE SOMBRE" : hour < 5 ? "NUIT" : hour < 8 ? "TÔT LE MATIN" : hour < 12 ? "MATIN" : hour < 14 ? "PAUSE DÉJEUNER" : hour < 18 ? "APRÈS LES COURS" : "SOIRÉE"
++
++    // Instant (ms) de la phase n° k (entier = nouvelle lune, k + 0,5 = pleine), Meeus abrégé
++    function phaseTime(k: real): real {
++        const r = Math.PI / 180;
++        const m = (2.5534 + 29.1053567 * k) * r;
++        const mp = (201.5643 + 385.81693528 * k) * r;
++        const f = (160.7108 + 390.67050284 * k) * r;
++        const full = Math.abs(k % 1) > 0.25;
++        const jd = 2451550.09766 + 29.530588861 * k - (full ? 0.40614 : 0.4072) * Math.sin(mp) + (full ? 0.17302 : 0.17241) * Math.sin(m) + 0.0161 * Math.sin(2 * mp) + 0.0104 * Math.sin(2 * f);
++        return (jd - 2440587.5) * 86400000;
++    }
++    readonly property var moon: {
++        const t = now.getTime();
++        let k = Math.floor((t / 86400000 + 2440587.5 - 2451550.09766) / 29.530588861) - 1;
++        while (phaseTime(k + 1) <= t)
++            k++;
++        const start = phaseTime(k);
++        let full = phaseTime(k + 0.5);
++        const day = d => Math.round(new Date(new Date(d).setHours(12, 0, 0, 0)).getTime() / 86400000);
++        if (day(full) < day(t))
++            full = phaseTime(k + 1.5);
++        return {
++            age: (t - start) / (phaseTime(k + 1) - start), // 0 nouvelle, 0,5 pleine
++            days: day(full) - day(t)
++        };
++    }
++
++    implicitWidth: 620
++    implicitHeight: 250
++
++    SystemClock {
++        id: clock
++
++        precision: SystemClock.Hours
++    }
++
++    Item {
++        id: board
++
++        anchors.fill: parent
++        transform: Matrix4x4 {
++            matrix: Qt.matrix4x4(1, -0.2, 0, 40, -0.07, 1, 0, 24, 0, 0, 1, 0, 0, 0, 0, 1)
++        }
++
++        // Éclats derrière la date
++        Rectangle {
++            antialiasing: true
++            x: 4
++            y: 122
++            width: 330
++            height: 10
++            color: root.accent
++        }
++
++        Rectangle {
++            antialiasing: true
++            x: 180
++            y: 138
++            width: 120
++            height: 4
++            color: Colours.palette.m3tertiary
++        }
++
++        Text {
++            id: date
++
++            x: 8
++            y: -22
++            text: Qt.formatDate(root.now, "d/M")
++            color: "white"
++            font.family: "Anton"
++            font.pixelSize: 112
++            renderType: Text.CurveRendering
++        }
++
++        Rectangle {
++            antialiasing: true
++            id: dayPlate
++
++            x: date.x + date.width + 14
++            y: 24
++            width: dayText.width + 28
++            height: 56
++            color: root.accent
++
++            Text {
++                id: dayText
++
++                anchors.centerIn: parent
++                text: Qt.locale("fr_FR").dayName(root.now.getDay(), Locale.ShortFormat).replace(".", "").toUpperCase()
++                color: Colours.palette.m3onPrimary
++                font.family: "Anton"
++                font.pixelSize: 38
++                renderType: Text.CurveRendering
++            }
++        }
++
++        Rectangle {
++            antialiasing: true
++            x: 4
++            y: 146
++            width: momentText.width + 36
++            height: 44
++            color: "white"
++
++            Text {
++                id: momentText
++
++                anchors.centerIn: parent
++                text: root.moment
++                color: root.darkHour ? "#063d2a" : Colours.palette.m3secondaryContainer
++                font.family: "Anton"
++                font.pixelSize: 27
++                renderType: Text.CurveRendering
++            }
++        }
++
++        Text {
++            x: 8
++            y: 198
++            text: root.moon.days === 0 ? "PLEINE LUNE CE SOIR" : root.moon.days === 1 ? "PLEINE LUNE DEMAIN" : `PLEINE LUNE DANS ${root.moon.days} JOURS`
++            color: root.moon.days === 0 ? Colours.palette.m3tertiary : "white"
++            style: Text.Outline
++            styleColor: Colours.palette.m3surface
++            font.family: "Anton"
++            font.pixelSize: 20
++            font.letterSpacing: 1
++            renderType: Text.CurveRendering
++        }
++    }
++
++    // La lune, dessinée une fois par heure
++    Canvas {
++        id: moonDisc
++
++        readonly property real age: root.moon.age
++        readonly property color lit: root.darkHour ? "#f4ffb8" : "#fff6c9"
++
++        x: 470
++        y: 26
++        width: 120
++        height: 120
++        renderStrategy: Canvas.Cooperative
++        onAgeChanged: requestPaint()
++        onLitChanged: requestPaint()
++        onPaint: {
++            const c = getContext("2d"), r = 52, w = age < 0.5;
++            c.reset();
++            c.translate(width / 2, height / 2);
++            c.rotate(-0.25);
++            c.beginPath();
++            c.arc(0, 0, r, 0, 2 * Math.PI);
++            c.fillStyle = "#0b2358";
++            c.fill();
++            // demi-disque éclairé, puis le terminateur (ellipse) qui l'élargit ou le creuse
++            c.beginPath();
++            const k = Math.cos(2 * Math.PI * age) * (w ? 1 : -1);
++            for (let i = 0; i <= 48; i++) {
++                const a = -Math.PI / 2 + Math.PI * i / 48;
++                c.lineTo((w ? 1 : -1) * r * Math.cos(a), r * Math.sin(a));
++            }
++            for (let i = 48; i >= 0; i--) {
++                const a = -Math.PI / 2 + Math.PI * i / 48;
++                c.lineTo(k * r * Math.cos(a), r * Math.sin(a));
++            }
++            c.closePath();
++            c.fillStyle = lit;
++            c.fill();
++            c.beginPath();
++            c.arc(0, 0, r + 4, 0, 2 * Math.PI);
++            c.lineWidth = 3;
++            c.strokeStyle = "white";
++            c.stroke();
++        }
++    }
++
++    // Arrivée en glissant, une seule fois
++    NumberAnimation on opacity {
++        from: 0
++        to: 1
++        duration: 500
++    }
++    NumberAnimation on anchors.leftMargin {
++        from: -260
++        to: 84
++        duration: 650
++        easing.type: Easing.OutExpo
++    }
++}

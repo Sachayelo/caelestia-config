@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""Thèmes de bureau : un thème = un dossier de fonds d'écran + des réglages.
+
+    theme                 liste des thèmes (* = actif)
+    theme <nom>           passe au thème (reprend son dernier fond utilisé)
+    theme fond <chemin>   applique ce fond (et donc son thème)
+    theme --json          description des thèmes pour le sélecteur (Super+W)
+    theme hook            appelé par caelestia après chaque changement de fond
+
+Un thème « Nom » c'est :
+    ~/Images/Wallpapers/Nom/              ses fonds (dossier = catégorie du sélecteur)
+    ~/.config/caelestia/themes/Nom/theme.conf   couleurs (voir themes/README.md)
+    ~/.config/caelestia/themes/Nom/pdp.*        photo de profil (facultative)
+
+Choisir un fond d'un dossier de thème (sélecteur de fonds, `caelestia wallpaper -f`,
+ou `theme Nom`) applique tout le thème : couleurs du shell, terminal, GTK/Qt,
+Discord/Spotify (via caelestia), photo de profil, et Firefox (firefox/caelestia.cfg, en direct).
+Rien ne tourne en arrière-plan : le script ne s'exécute qu'au changement de fond.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HOME = Path.home()
+REPO = Path(__file__).resolve().parent.parent
+THEMES = REPO / "themes"
+STATE = Path(os.getenv("XDG_STATE_HOME", HOME / ".local/state")) / "caelestia"
+CURRENT = STATE / "theme-actuel.json"
+IMAGES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")
+
+
+def walls_dir() -> Path:
+    env = os.getenv("CAELESTIA_WALLPAPERS_DIR")
+    if env:
+        return Path(env)
+    try:
+        d = json.loads((REPO / "shell.json").read_text()).get("paths", {}).get("wallpaperDir")
+        if d:
+            return Path(os.path.expanduser(d))
+    except (OSError, ValueError):
+        pass
+    try:
+        pics = subprocess.run(["xdg-user-dir", "PICTURES"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        pics = ""
+    return Path(pics or HOME / "Pictures") / "Wallpapers"
+
+
+def read_conf(name: str) -> dict | None:
+    f = THEMES / name / "theme.conf"
+    if not f.is_file():
+        return None
+    conf = {"nom": name, "variante": "tonalspot", "mode": "dark", "couleur": "", "firefox": "couleurs",
+            "police": ""}
+    for line in f.read_text().splitlines():
+        line = line.strip()
+        if "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            conf[k.strip()] = v.split(" #", 1)[0].strip()  # « # » après un espace = commentaire
+    c = conf["couleur"].lstrip("#")
+    conf["couleur"] = c if len(c) == 6 and all(x in "0123456789abcdefABCDEF" for x in c) else ""
+    return conf
+
+
+def themes() -> list[str]:
+    return sorted(p.name for p in THEMES.iterdir() if (p / "theme.conf").is_file()) if THEMES.is_dir() else []
+
+
+def wallpapers(name: str) -> list[Path]:
+    d = walls_dir() / name
+    return sorted(p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in IMAGES) if d.is_dir() else []
+
+
+def theme_of(wall: Path) -> str | None:
+    try:
+        rel = wall.resolve().relative_to(walls_dir().resolve())
+    except ValueError:
+        return None
+    return rel.parts[0] if len(rel.parts) > 1 and (THEMES / rel.parts[0] / "theme.conf").is_file() else None
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(CURRENT.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state: dict) -> None:
+    STATE.mkdir(parents=True, exist_ok=True)
+    tmp = CURRENT.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False))
+    tmp.replace(CURRENT)
+
+
+def install_fonts(name: str) -> None:
+    """Polices fournies avec le thème (themes/<Nom>/*.ttf|otf) -> ~/.local/share/fonts."""
+    fonts = [p for p in (THEMES / name).iterdir() if p.suffix.lower() in (".ttf", ".otf")]
+    dest = HOME / ".local/share/fonts"
+    new = False
+    for f in fonts:
+        if not (dest / f.name).exists():
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(f, dest / f.name)
+            new = True
+    if new:
+        subprocess.run(["fc-cache", "-f", str(dest)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def play_sound(name: str) -> None:
+    """Son du thème (themes/<Nom>/son.*), joué une fois quand on passe sur ce thème."""
+    snd = next(iter(sorted(p for p in (THEMES / name).glob("son.*")
+                           if p.suffix.lower() in (".ogg", ".wav", ".flac", ".mp3", ".opus"))), None)
+    if snd and shutil.which("pw-play"):
+        subprocess.Popen(["pw-play", "--volume", "0.5", str(snd)], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def pfps(name: str) -> list[Path]:
+    return sorted(p for p in (THEMES / name).glob("pdp.*") if p.suffix.lower() in IMAGES)
+
+
+def set_pfp(name: str) -> None:
+    pics = pfps(name)
+    if not pics:
+        return
+    face = HOME / ".face"
+    fd, tmp = tempfile.mkstemp(dir=HOME, prefix=".face.")
+    os.close(fd)
+    shutil.copyfile(pics[0], tmp)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, face)
+
+
+def overrides(conf: dict, colours: dict) -> dict:
+    """Couleurs forcées dans theme.conf (ex. primary=#ff2a2a), par-dessus celles générées."""
+    out = dict(colours)
+    for k, v in conf.items():
+        h = v.lstrip("#")
+        if k in out and len(h) == 6 and all(x in "0123456789abcdefABCDEF" for x in h):
+            out[k] = h.lower()
+    return out
+
+
+def apply_colours(conf: dict, wall: Path) -> None:
+    from caelestia.utils.material import get_colours_for_image
+    from caelestia.utils.material.generator import gen_scheme, hex_to_hct
+    from caelestia.utils.paths import wallpaper_thumbnail_path
+    from caelestia.utils.scheme import Scheme
+    from caelestia.utils.theme import apply_colours as apply
+
+    mode = conf["mode"] if conf["mode"] in ("dark", "light") else "dark"
+    scheme = Scheme({"name": "dynamic", "flavour": "default", "mode": mode,
+                     "variant": conf["variante"], "colours": {}})
+    if conf["couleur"]:
+        colours = gen_scheme(scheme, hex_to_hct(conf["couleur"].upper()))
+    else:
+        colours = get_colours_for_image(wallpaper_thumbnail_path, scheme)
+    colours = overrides(conf, colours)
+    scheme._colours = colours
+    # Firefox d'abord : c'est le plus visible, et il a sa propre image à charger
+    own = sorted(p for p in (THEMES / conf["nom"]).glob("firefox.*") if p.suffix.lower() in IMAGES)
+    # firefox.surface=#… dans theme.conf : couleur changée pour Firefox seulement
+    ff = overrides({k[8:]: v for k, v in conf.items() if k.startswith("firefox.")}, colours)
+    firefox_safe(own[0] if own else wall, None if conf["firefox"] == "natif" else ff, mode)
+    scheme.save()
+    apply(colours, mode)
+
+
+PREVIEWS = Path(os.getenv("XDG_CACHE_HOME", HOME / ".cache")) / "caelestia" / "themes"
+
+
+def firefox_profile() -> Path | None:
+    ff = HOME / ".mozilla/firefox"
+    try:
+        p = ff / next(l.split("=", 1)[1].strip() for l in (ff / "installs.ini").read_text().splitlines()
+                      if l.startswith("Default="))
+    except (OSError, StopIteration):
+        return None
+    return p if p.is_dir() else None
+
+
+def firefox_image(wall: Path, base: Path) -> str:
+    """Dépose le fond dans la bibliothèque du profil et renvoie son nom. Nos images ont un uuid
+    en cae1e571 : celles de l'utilisateur ne sont jamais touchées."""
+    import hashlib
+    lib = base / "library"
+    lib.mkdir(parents=True, exist_ok=True)
+    cache = PREVIEWS.parent / "firefox"
+    cache.mkdir(parents=True, exist_ok=True)
+    h = hashlib.sha1(f"{wall}:{wall.stat().st_mtime_ns}".encode()).hexdigest()
+    uid = f"cae1e571-{h[:4]}-4{h[4:7]}-8{h[7:10]}-{h[10:22]}"
+    ready = next(cache.glob(f"v1-custom-*-{uid}"), None)
+    if ready is None:
+        from PIL import Image, ImageStat
+        with Image.open(wall) as img:
+            img.seek(0)
+            img = img.convert("RGB")
+            img.thumbnail((2560, 2560), Image.Resampling.LANCZOS)
+            light = ImageStat.Stat(img.convert("L").resize((64, 64))).mean[0] > 140
+            ready = cache / f"v1-custom-{'light' if light else 'dark'}-center-9001-{uid}"
+            tmp = cache / f"tmp-{os.getpid()}"
+            img.save(tmp, "JPEG", quality=88)
+        os.replace(tmp, ready)
+    dest = lib / ready.name
+    if not dest.exists():
+        tmp = base / "caelestia-image"
+        shutil.copyfile(ready, tmp)
+        os.replace(tmp, dest)
+    return dest.name
+
+
+def firefox_colours(c: dict, mode: str) -> dict:
+    """Couleurs du thème -> clés de thème Firefox (ntp_* : nouvel onglet et sa barre de recherche)."""
+    keys = {
+        "frame": "surface", "tab_background_text": "onSurfaceVariant",
+        "tab_selected": "secondaryContainer", "tab_text": "onSecondaryContainer", "tab_line": "primary",
+        "tab_loading": "primary", "toolbar": "surfaceContainer", "toolbar_text": "onSurface",
+        "icons": "onSurface", "icons_attention": "primary",
+        "toolbar_field": "surfaceContainerHighest", "toolbar_field_text": "onSurface",
+        "toolbar_field_border": "outlineVariant", "toolbar_field_focus": "surfaceContainerHigh",
+        "toolbar_field_text_focus": "onSurface", "toolbar_field_border_focus": "primary",
+        "toolbar_field_highlight": "primaryContainer", "toolbar_field_highlight_text": "onPrimaryContainer",
+        "button_background_hover": "surfaceContainerHighest", "button_background_active": "secondaryContainer",
+        "popup": "surfaceContainer", "popup_text": "onSurface", "popup_border": "outlineVariant",
+        "popup_highlight": "secondaryContainer", "popup_highlight_text": "onSecondaryContainer",
+        "sidebar": "surface", "sidebar_text": "onSurface", "sidebar_border": "outlineVariant",
+        "sidebar_highlight": "secondaryContainer", "sidebar_highlight_text": "onSecondaryContainer",
+        "ntp_background": "surface", "ntp_card_background": "surfaceContainer", "ntp_text": "onSurface",
+    }
+    return {"sombre": mode != "light", "colors": {k: "#" + c[v] for k, v in keys.items() if v in c}}
+
+
+def firefox(wall: Path, colours: dict | None, mode: str, profile: Path | None = None) -> None:
+    """Envoie fond et couleurs à Firefox (firefox/caelestia.cfg), en direct s'il est ouvert.
+    colours=None : Firefox garde le thème choisi dans ses réglages."""
+    import socket
+    profile = profile or firefox_profile()
+    if profile is None:
+        return
+    base = profile / "wallpaper"
+    marker = base / "caelestia.json"
+    name = firefox_image(wall, base)
+    try:
+        before = json.loads(marker.read_text()).get("image")
+    except (OSError, ValueError):
+        before = None
+    tmp = base / "caelestia.json.nouveau"
+    tmp.write_text(json.dumps({"image": name, "theme": firefox_colours(colours, mode) if colours else None}))
+    os.replace(tmp, marker)
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(0.5)
+            s.connect(str(base / "caelestia.sock"))
+    except OSError:
+        pass  # Firefox fermé : il lira le fichier au démarrage
+    # Garde l'image précédente, encore affichée le temps de la bascule
+    for f in (base / "library").glob("v1-custom-*-cae1e571-*"):
+        if f.name not in (name, before):
+            f.unlink(missing_ok=True)
+
+
+def firefox_safe(*args) -> None:
+    try:
+        firefox(*args)
+    except Exception as e:
+        print(f"Firefox : {e}", file=sys.stderr)
+
+
+def hook(wall: Path) -> None:
+    name = theme_of(wall)
+    state = load_state()
+    if name is None:
+        from caelestia.utils.scheme import get_scheme
+        scheme = get_scheme()
+        firefox_safe(wall, scheme.colours, scheme.mode)
+        if state.get("theme"):
+            save_state({**state, "theme": None, "police": "", "style": "", "hud": "", "gif": "", "session": ""})
+        return
+    conf = read_conf(name)
+    if state.get("theme") != name:
+        play_sound(name)
+    apply_colours(conf, wall)
+    set_pfp(name)
+    install_fonts(name)
+    last = state.get("derniers", {})
+    last[name] = str(wall)
+    gifs = sorted((THEMES / name).glob("media.*"))
+    sess = sorted((THEMES / name).glob("session.*"))
+    save_state({"theme": name, "police": conf["police"], "style": conf.get("style", ""), "hud": conf.get("hud", ""),
+                "gif": str(gifs[0]) if gifs else "", "session": str(sess[0]) if sess else "",
+                "derniers": last})
+    if state.get("theme") != name:
+        subprocess.run(["notify-send", "-a", "Thèmes", "-i", "preferences-desktop-theme", "-u", "low",
+                        "--", f"Thème {name}", "Couleurs, photo de profil et Firefox mis à jour."],
+                       stderr=subprocess.DEVNULL)
+
+
+def set_wall(wall: Path) -> int:
+    """Pose un fond. S'il appartient à un thème, saute les couleurs génériques que caelestia
+    calculerait d'abord pour rien : plus rapide, et pas de flash de mauvaises couleurs."""
+    wall = wall.resolve()
+    if theme_of(wall):
+        try:
+            from caelestia.utils import wallpaper as w
+            real = w.get_scheme, w.apply_colours, w.get_config
+
+            class Muet:
+                name, flavour, mode, variant, colours = "dynamic", "default", "dark", "tonalspot", {}
+
+                def update_colours(self) -> None:
+                    pass
+
+            w.get_scheme, w.apply_colours, w.get_config = Muet, lambda *a: None, lambda: {}
+            try:
+                w.set_wallpaper(wall, True)
+            finally:
+                w.get_scheme, w.apply_colours, w.get_config = real
+        except Exception as e:  # caelestia-cli a changé : chemin normal
+            print(f"chemin rapide indisponible ({e})", file=sys.stderr)
+        else:
+            hook(wall)
+            return 0
+    return subprocess.run(["caelestia", "wallpaper", "-f", str(wall)]).returncode
+
+
+def switch(name: str) -> int:
+    match = [t for t in themes() if t.lower() == name.lower()]
+    if not match:
+        print(f"Thème inconnu : {name}. Thèmes : {', '.join(themes()) or 'aucun'}", file=sys.stderr)
+        return 1
+    name = match[0]
+    walls = wallpapers(name)
+    if not walls:
+        print(f"Le thème {name} n'a pas encore de fond : mets des images dans {walls_dir() / name}",
+              file=sys.stderr)
+        return 1
+    last = load_state().get("derniers", {}).get(name)
+    wall = Path(last) if last and Path(last) in walls else walls[0]
+    return set_wall(wall)
+
+
+def preview(wall: Path) -> dict:
+    """Aperçu net (cartes) et miniature très floutée (fond du sélecteur), en cache : le sélecteur
+    n'ouvre jamais les fonds 4K et le flou ne coûte rien à l'affichage."""
+    import hashlib
+    st = wall.stat()
+    key = hashlib.sha1(f"2|{wall}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()
+    sharp, blur = PREVIEWS / f"{key}.jpg", PREVIEWS / f"{key}-flou.jpg"
+    if not (sharp.exists() and blur.exists()):
+        from PIL import Image, ImageFilter
+        PREVIEWS.mkdir(parents=True, exist_ok=True)
+        with Image.open(wall) as img:
+            img.seek(0)
+            img = img.convert("RGB")
+            img.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+            small = img.resize((192, 108), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(9))
+            for im, out, q in ((img, sharp, 88), (small, blur, 95)):
+                tmp = out.with_suffix(".tmp")
+                im.save(tmp, "JPEG", quality=q)
+                tmp.replace(out)
+    return {"path": str(wall), "preview": str(sharp), "blur": str(blur)}
+
+
+def swatches(conf: dict, wall: Path | None) -> list[str]:
+    """Quatre couleurs représentatives du thème (fond, principale, secondaire, tertiaire)."""
+    from caelestia.utils.material.generator import gen_scheme, hex_to_hct
+    from caelestia.utils.scheme import Scheme
+    mode = conf["mode"] if conf["mode"] in ("dark", "light") else "dark"
+    scheme = Scheme({"name": "dynamic", "flavour": "default", "mode": mode,
+                     "variant": conf["variante"], "colours": {}})
+    try:
+        if conf["couleur"]:
+            c = gen_scheme(scheme, hex_to_hct(conf["couleur"].upper()))
+        elif wall is not None:
+            from caelestia.utils.material import get_colours_for_image
+            c = get_colours_for_image(preview(wall)["preview"], scheme)
+        else:
+            return []
+    except Exception:
+        return []
+    c = overrides(conf, c)
+    return ["#" + c[k] for k in ("surfaceContainer", "primary", "secondaryContainer", "tertiary")]
+
+
+def describe() -> list[dict]:
+    state = load_state()
+    out = []
+    for name in themes():
+        conf = read_conf(name)
+        walls = wallpapers(name)
+        last = state.get("derniers", {}).get(name)
+        start = walls.index(Path(last)) if last and Path(last) in walls else 0
+        items = []
+        for w in walls:
+            try:
+                items.append(preview(w))
+            except Exception:
+                continue
+        out.append({"name": name, "start": start, "font": conf["police"],
+                    "angular": conf.get("style") == "anguleux", "pfp": str(next(iter(pfps(name)), "")),
+                    "wallpapers": items, "colours": swatches(conf, walls[start] if walls else None),
+                    "folder": str(walls_dir() / name)})
+    return out
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args == ["hook"]:
+        if os.getenv("WALLPAPER_PATH"):
+            hook(Path(os.environ["WALLPAPER_PATH"]))
+        return 0
+    if args == ["--json"]:
+        themes_ = describe()
+        text = json.dumps(themes_, ensure_ascii=False)
+        # Gardée sur disque : le sélecteur s'ouvre avec, sans attendre ce script
+        PREVIEWS.mkdir(parents=True, exist_ok=True)
+        tmp = PREVIEWS / "liste.tmp"
+        tmp.write_text(text)
+        tmp.replace(PREVIEWS / "liste.json")
+        used = {Path(w[k]).name for t in themes_ for w in t["wallpapers"] for k in ("preview", "blur")}
+        for f in PREVIEWS.glob("*.jpg"):
+            if f.name not in used:
+                f.unlink(missing_ok=True)
+        print(text)
+        return 0
+    if len(args) == 2 and args[0] == "fond":  # appliquer un fond précis (sélecteur)
+        return set_wall(Path(args[1]))
+    if args and args[0] in ("-h", "--help", "aide"):
+        print(__doc__.strip())
+        return 0
+    if args:
+        return switch(" ".join(args))
+    current = load_state().get("theme")
+    for t in themes():
+        n = len(wallpapers(t))
+        print(f"{'*' if t == current else ' '} {t}  ({n} fond{'s' if n > 1 else ''}{'' if n else ' : à ajouter'})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

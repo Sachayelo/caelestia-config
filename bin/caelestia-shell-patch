@@ -37,6 +37,18 @@ for p in "$PATCHES"/*.patch; do
 done
 find "$TMP" -name '*.orig' -delete
 
+# Shaders (shell-shaders/*.frag|*.vert) compilés en .qsb dans assets/shaders/
+SHADERS="$HOME/.config/caelestia/shell-shaders"
+QSB=/usr/lib/qt6/bin/qsb
+for f in "$SHADERS"/*.frag "$SHADERS"/*.vert; do
+    mkdir -p "$TMP/assets/shaders"
+    if ! "$QSB" --glsl "100es,120,150" --hlsl 50 --msl 12 -o "$TMP/assets/shaders/$(basename "$f").qsb" "$f"; then
+        erreur "le shader $(basename "$f") ne compile pas. Copie actuelle conservée."
+        exit 1
+    fi
+    info "shader compilé : $(basename "$f")"
+done
+
 # Remplace la copie (l'ancienne est gardée en .old jusqu'au prochain passage)
 rm -rf -- "$DEST.old"
 [[ -e "$DEST" ]] && mv -- "$DEST" "$DEST.old"

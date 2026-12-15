@@ -103,7 +103,31 @@ jamais d'écrasement d'un fichier existant, place disque vérifiée, une minute 
 un refus, messages limités, texte des notifications échappé (le shell les affiche en Markdown),
 empreinte du destinataire vérifiée à l'envoi (un appareil qui usurpe un nom est bloqué), clé
 privée passée à OpenSSL en mémoire (`memfd`), jamais écrite sur disque.
-Limite connue : l'acceptation automatique des appareils de confiance vérifie l'empreinte en
-se reconnectant à l'appareil ; sur un réseau hostile, quelqu'un pourrait relayer cette
-vérification vers le vrai téléphone et déposer des fichiers sans demande. Sur un Wi-Fi public,
-mieux vaut retirer la confiance (ou couper le partage).
+L'acceptation automatique des appareils de confiance ne marche que sur un réseau sûr (voir
+Pare-feu) : ailleurs, sa vérification d'identité pourrait être relayée, donc tout est demandé.
+
+## Thèmes (`themes/`, `bin/theme`)
+
+Un thème = un sous-dossier de `~/Images/Wallpapers/` + `themes/<Nom>/theme.conf` (+ `pdp.*`).
+Choisir un de ses fonds (sélecteur, `caelestia wallpaper -f`, ou `theme <Nom>`) applique
+couleurs, photo de profil et Firefox (au prochain démarrage) via `wallpaper.postHook` de
+`cli.json`. Détails : `themes/README.md`.
+Sélecteur plein écran : **Super+W** (patch shell 10, IPC `themes toggle`) : ← → thème,
+↑ ↓ fond du thème, Entrée applique, Échap ferme. Chargé seulement à l'ouverture.
+
+## Pare-feu (`securite/`)
+
+`sudo securite/installer.sh` (aussi proposé par `install.sh`) installe un pare-feu nftables
+(table `inet pare-feu`, service `pare-feu.service`) : tout ce qui arrive de l'extérieur est
+bloqué, sauf LocalSend (partout, avec demande hors réseau sûr) et, sur un réseau sûr
+seulement, Sunshine, Steam (Remote Play / transferts), Spotify Connect et mDNS.
+Les réseaux sûrs sont listés dans `securite/reseaux-surs` (nom du Wi-Fi, un par ligne) ;
+après modification, relancer l'installeur. Un script NetworkManager (`sync`) met à jour la
+liste des interfaces sûres à chaque changement de réseau.
+L'installeur limite aussi MariaDB à la machine, coupe LLMNR, coupe SSH s'il n'a aucune clé
+autorisée et fait démarrer Docker seulement à la première commande `docker`.
+
+```sh
+sudo nft list table inet pare-feu      # voir les règles et les interfaces sûres
+sudo systemctl stop pare-feu           # couper le pare-feu le temps d'un test
+```

@@ -106,6 +106,9 @@ hl.bind("SUPER + I", hl.dsp.exec_cmd("qs -c caelestia ipc call claude open"))
 -- Onglet « Cours » du dashboard : emploi du temps MyGES (bin/myges ; patch shell 08)
 hl.bind("SUPER + O", hl.dsp.exec_cmd("qs -c caelestia ipc call myges open"))
 
+-- Sélecteur de thèmes plein écran (bin/theme ; patch shell 10)
+hl.bind("SUPER + W", hl.dsp.exec_cmd("qs -c caelestia ipc call themes toggle"))
+
 ------------------------------------------------------------
 -- Lunar Client (MC) : plein écran géré par Hyprland, pas par le jeu.
 -- Le plein écran interne de MC 1.8.9 (LWJGL2/X11) capture la souris

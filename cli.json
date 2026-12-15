@@ -1,9 +1,15 @@
 {
     "toggles": {
         "communication": {
-            "discord":  { "enable": false },
-            "whatsapp": { "enable": false }
+            "discord": {
+                "enable": false
+            },
+            "whatsapp": {
+                "enable": false
+            }
         }
+    },
+    "wallpaper": {
+        "postHook": "\"$HOME/.config/caelestia/bin/theme\" hook"
     }
 }
-

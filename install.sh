@@ -65,6 +65,7 @@ lier "$REPO/bin/caelestia-boot-lock"  "$HOME/.local/bin/caelestia-boot-lock"
 lier "$REPO/bin/caelestia-shell-patch" "$HOME/.local/bin/caelestia-shell-patch"
 lier "$REPO/bin/localsend-widget"      "$HOME/.local/bin/localsend-widget"
 lier "$REPO/bin/myges"                 "$HOME/.local/bin/myges"
+lier "$REPO/bin/theme"                 "$HOME/.local/bin/theme"
 
 # --- 2b. Patches du shell (shell-patches/) -------------------------------
 # Le hook pacman réapplique les patches à chaque mise à jour de caelestia-shell.
@@ -85,6 +86,17 @@ else
     saute "patches non appliqués (voir ci-dessus)"
 fi
 
+# --- 2c. Pare-feu et services réseau (securite/) -------------------------
+info "Pare-feu"
+if systemctl is-active -q pare-feu.service && cmp -s "$REPO/securite/pare-feu.nft" /etc/pare-feu/pare-feu.nft \
+        && cmp -s "$REPO/securite/reseaux-surs" /etc/pare-feu/reseaux-surs; then
+    ok "pare-feu (déjà en place)"
+elif confirmer "Installer le pare-feu et fermer les services réseau inutiles (demande sudo) ?"; then
+    sudo "$REPO/securite/installer.sh" && ok "pare-feu installé"
+else
+    saute "pare-feu non installé"
+fi
+
 # --- 3. Fonds d'écran ----------------------------------------------------
 IMAGES="$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Images")"
 WALLS="$IMAGES/Wallpapers"
@@ -93,6 +105,24 @@ mkdir -p -- "$WALLS"
 # --update=none : ne remplace jamais un fichier déjà présent
 cp -p --update=none -- "$REPO"/look/wallpapers/* "$WALLS"/
 ok "$(ls "$REPO/look/wallpapers" | wc -l) images (les fichiers existants n'ont pas été touchés)"
+# Fonds des thèmes : un sous-dossier par thème (catégorie du sélecteur)
+for d in "$REPO"/themes/*/fonds; do
+    [[ -d "$d" ]] || continue
+    nom="$(basename "$(dirname "$d")")"
+    mkdir -p "$WALLS/$nom"
+    cp -p --update=none -- "$d"/* "$WALLS/$nom"/ 2>/dev/null || true
+done
+ok "fonds des thèmes copiés"
+
+# Firefox suit le thème en direct (couleurs, barres, fond du nouvel onglet)
+if [[ -d /usr/lib/firefox ]]; then
+    if cmp -s "$REPO/firefox/caelestia.cfg" /usr/lib/firefox/caelestia.cfg &&
+        cmp -s "$REPO/firefox/caelestia-pref.js" /usr/lib/firefox/defaults/pref/caelestia.js; then
+        ok "Firefox : déjà branché sur les thèmes"
+    elif confirmer "Brancher Firefox sur les thèmes (demande sudo) ?"; then
+        sudo "$REPO/firefox/installer.sh"
+    fi
+fi
 
 # --- 4. Fond d'écran et thème --------------------------------------------
 info "Fond d'écran et thème"

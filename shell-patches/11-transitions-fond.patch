@@ -9,7 +9,7 @@
  import Caelestia.Config
  import Caelestia.I18n
  import qs.components
-@@ -14,23 +16,153 @@
+@@ -14,23 +16,154 @@
  
      property string source: Wallpapers.current
      property CachingImage current
@@ -26,7 +26,8 @@
 +            bandes: [5, 1000],
 +            fontaine: [6, 1400],
 +            reload: [7, 1300],
-+            bris: [8, 1500]
++            bris: [8, 1500],
++            splat: [9, 1900]
 +        })
 +    property var next: modes.fondu
 +    property color edge: "white"
@@ -169,7 +170,7 @@
                  completed = true;
              });
      }
-@@ -107,28 +239,15 @@
+@@ -107,28 +240,15 @@
          CachingImage {
              id: img
  

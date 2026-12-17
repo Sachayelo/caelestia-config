@@ -1,6 +1,6 @@
 #version 440
 // Transition entre deux fonds d'écran (modules/background/Wallpaper.qml, patch 11).
-// mode : 0 fondu, 1 encre, 2 pixels, 3 lame, 4 brume, 5 bandes, 6 fontaine, 7 reload, 8 bris
+// mode : 0 fondu, 1 encre, 2 pixels, 3 lame, 4 brume, 5 bandes, 6 fontaine, 7 reload, 8 bris, 9 splat
 
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
@@ -79,6 +79,44 @@ vec2 shard(vec2 x, out float gap) {
     return best;
 }
 
+// Union douce : deux masses de peinture proches se rejoignent par un pont de liquide
+float blend(float a, float b, float k) {
+    float h = max(k - abs(a - b), 0.0) / k;
+    return max(a, b) + h * h * k * 0.25;
+}
+
+float pick(float id, float n) { return fract((id + 1.7) * (n + 2.3) * 0.7548777 + seed * 0.37); }
+
+// Flaque n° id, âgée de t : éclabousse, s'étale, projette des gouttes, puis coule. > 0 dedans.
+float puddle(vec2 d, float id, float t, float size) {
+    float u = 1.0 - exp(-t * 15.0);
+    float r = size * (u + 0.9 * t);
+    // trop loin pour compter : on s'épargne le calcul (l'essentiel du coût)
+    float low = r * 0.4 + max(0.0, t - 0.06) * 1.6 + size * 0.3 + 0.12;
+    float far = r * 1.5 + size * 0.35 + 0.12;
+    if (abs(d.x) > far || d.y < -far || d.y > max(low, far + t * t * 0.5))
+        return -1.0;
+    float a = atan(d.y, d.x), l = sqrt(dot(d, d) + r * r * 0.06); // sommet arrondi
+    float p1 = pick(id, 1.0) * 6.28, p2 = pick(id, 2.0) * 6.28;
+    // contour ondulant, en langues rondes qui s'amollissent
+    float lobes = sin(a * 3.0 + p1) * 0.5 + sin(a * 5.0 + p2 + t * 2.0) * 0.6 + sin(a * 8.0 - p1) * 0.45;
+    float v = r * (0.80 + 0.20 * lobes * (1.0 - 0.45 * smoothstep(0.1, 0.6, t)) * smoothstep(0.15 * r, 0.75 * r, l)) - l;
+    for (int n = 0; n < 3; n++) {
+        float f = float(n), h = pick(id, 10.0 + f), w = pick(id, 20.0 + f);
+        // goutte projetée
+        float b = 2.0944 * (f + h) + p1;
+        vec2 q = d - vec2(cos(b), sin(b)) * r * (0.95 + 0.55 * w) - vec2(0.0, t * t * 0.5);
+        v = blend(v, size * (0.10 + 0.13 * h) * u - sqrt(dot(q, q) + size * size * 0.0012), size * 0.34);
+        // coulure : s'allonge avec le temps, bout arrondi plus gros
+        float x = d.x - (f - 1.0 + (h - 0.5) * 0.7) * r * 0.55;
+        float fall = r * 0.4 + max(0.0, t - 0.06) * (0.5 + 1.1 * w);
+        float y = d.y - clamp(d.y, 0.0, fall);
+        float wide = size * (0.045 + 0.05 * h) * u * (0.75 + 0.5 * smoothstep(fall - size * 0.4, fall, d.y));
+        v = blend(v, wide - sqrt(x * x + y * y + wide * wide * 0.25), size * 0.22);
+    }
+    return v;
+}
+
 void main() {
     vec2 uv = qt_TexCoord0;
     float p = clamp(progress, 0.0, 1.0);
@@ -145,6 +183,52 @@ void main() {
         float band = t * (1.0 - t) * 4.0;
         c = mix(A(uv), B(uv), t);
         c.rgb += edge.rgb * band * 0.55;
+
+    } else if (mode > 8.5) {
+        // Splat : les deux peintures éclaboussent l'écran, se mêlent, puis coulent vers le bas
+        vec2 w = sq + (vec2(noise(sq * 5.0 + p), noise(sq * 5.0 + 40.0 - p)) - 0.5) * 0.045;
+        // la peinture se vide par le bas : front ondulé, longues coulures à la traîne
+        float e = max(0.0, p - 0.46) / 0.54;
+        float lag = noise(vec2(sq.x * 2.3, seed)) * 0.55 + noise(vec2(sq.x * 5.5, seed + 9.0)) * 0.36 + noise(vec2(sq.x * 13.0, seed + 5.0)) * 0.10;
+        float front = -0.12 + e * e * 3.2 * (1.2 - 0.85 * lag) - 0.12 * lag;
+        float left = (w.y - front) * 0.30; // > 0 : encore de la peinture
+        float va = -0.08, vb = -0.08; // épaisseur de chaque équipe
+        for (int k = 0; k < 12; k++) {
+            if (left < -0.04) break; // déjà vidé : rien à calculer
+            float f = float(k);
+            float t = p - f * 0.026;
+            if (t <= 0.0) continue;
+            float cell = mod(f * 5.0 + 1.0 + 4.0 * mod(f, 2.0), 12.0); // une flaque par case d'une grille 4 x 3
+            vec2 o = vec2((mod(cell, 4.0) + 0.5) / 4.0, (floor(cell / 4.0) + 0.4) / 3.0);
+            o += (vec2(pick(f, 31.0), pick(f, 32.0)) - 0.5) * vec2(0.14, 0.16);
+            float v = puddle(w - vec2(o.x * screenAspect, o.y), f, t, 0.25 + 0.09 * pick(f, 33.0));
+            if (mod(cell + floor(cell / 4.0), 2.0) < 1.0) va = blend(va, v, 0.09);
+            else vb = blend(vb, v, 0.09);
+        }
+        float all = blend(va, vb, 0.05);
+        float v = max(min(all, left), -0.04);
+        float sa = max(fwidth(va - vb), 1e-5);
+        float team = smoothstep(-sa, sa, va - vb);
+        vec3 ink = mix(vec3(0.08, 0.25, 1.0), edge.rgb, team);
+        // relief : bourrelet au bord, surface qui ondule ; ombre douce à la jonction des couleurs
+        float seam = abs(va - vb);
+        float h = 0.045 * (1.0 - exp(-max(v, 0.0) * 24.0))
+                + 0.012 * noise(vec2(w.x * 5.0, w.y * 2.6 - p * 2.5));
+        vec2 g = vec2(dFdx(h), dFdy(h)) / max(abs(dFdy(sq.y)) + abs(dFdx(sq.y)), 1e-5);
+        vec3 nrm = normalize(vec3(-g * 1.1, 1.0));
+        float lum = dot(nrm, normalize(vec3(-0.45, -0.65, 0.75)));
+        float gloss = pow(max(dot(nrm, normalize(vec3(-0.30, -0.45, 0.85))), 0.0), 60.0);
+        vec3 paint = ink * (0.62 + 0.50 * lum) * (1.0 - 0.16 * exp(-seam * 70.0)) + vec3(1.0) * 0.55 * gloss * smoothstep(0.25, 0.7, length(g));
+        float aa = max(fwidth(v), 1e-5);
+        float cover_ = smoothstep(-aa, aa, v);
+        vec4 under = left < min(all, 0.0) || left < -0.039 ? B(uv) : A(uv);
+        // fondu de sécurité entre les deux fonds là où la peinture ne passe pas
+        under = mix(under, B(uv), smoothstep(0.55, 0.75, p));
+        // ombre portée de la peinture sur le fond
+        under.rgb *= 1.0 - 0.28 * smoothstep(-0.018, 0.0, v) * step(0.001, p) * (1.0 - step(0.999, p));
+        c = vec4(mix(under.rgb, paint, cover_), 1.0);
+        if (p <= 0.0) c = A(uv);
+        if (p >= 1.0) c = B(uv);
 
     } else if (mode > 7.5) {
         // Bris : impact, fissures qui courent, puis la vitre tombe en éclats (invocation)

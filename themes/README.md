@@ -11,7 +11,7 @@ recopiée par `install.sh`). Choisir un de ces fonds dans le sélecteur applique
 | `variante` | `tonalspot` (sobre), `vibrant`, `expressive`, `fidelity` (fidèle à la couleur), `fruitsalad`, `rainbow`, `content`, `monochrome`, `neutral` |
 | `mode` | `dark` ou `light` |
 | `couleur` | vide = tirée du fond ; sinon `#rrggbb` = couleur de base imposée |
-| `transition` | animation au changement de fond : `fondu`, `encre`, `pixels`, `lame`, `brume`, `bandes`, `fontaine`, `reload`, `bris` ; plusieurs séparées par des virgules = une au hasard |
+| `transition` | animation au changement de fond : `fondu`, `encre`, `pixels`, `lame`, `brume`, `bandes`, `fontaine`, `reload`, `bris`, `splat` ; plusieurs séparées par des virgules = une au hasard |
 | `bord` | `#rrggbb` : couleur du bord de la transition (sinon `couleur`, sinon la couleur principale) |
 | `police` | nom d'une police (ex. `VCR OSD Mono`) pour les horloges et le nom dans le sélecteur ; un `.ttf`/`.otf` posé dans le dossier du thème est installé tout seul |
 | `cadrage` | `zone` : l'image entière tient dans la zone visible (hors barre et cadre) au lieu de remplir l'écran |
